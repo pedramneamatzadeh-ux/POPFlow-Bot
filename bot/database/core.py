@@ -4,7 +4,6 @@ import logging
 import sqlite3
 from contextlib import contextmanager
 
-from ..config import config
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +149,7 @@ class CoreMixin:
             )
 
         self._migrate()
+        self._drop_obsolete_settings()
         self._import_env_settings()
         self._load_settings()
 

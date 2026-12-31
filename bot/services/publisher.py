@@ -123,7 +123,7 @@ async def publish_post(
 
         # متن از ۱۰۲۴ کاراکتر بیشتر است: عکس بدون کپشن + متن در پیام بعدی
         try:
-            photo = await bot.send_photo(
+            await bot.send_photo(
                 chat_id=main_chat,
                 photo=photo_file_id,
             )

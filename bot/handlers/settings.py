@@ -5,9 +5,10 @@ import logging
 import os
 import zipfile
 from datetime import datetime
+from typing import Optional
 
 from telegram import Update
-from telegram.error import BadRequest, TelegramError
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from ..config import config
@@ -19,7 +20,6 @@ from ..services.channel_panel import send_or_update_panel
 from ..services.pv import render_panel
 from ..utils import (
     normalize_digits,
-    normalize_photo_url,
     resolve_chat_target,
     forwarded_user_id,
 )
@@ -35,7 +35,6 @@ from ..views import (
 logger = logging.getLogger(__name__)
 
 TOGGLE_LABELS = {
-    "auto_assign_slot": "انتساب خودکار اسلات",
     "auto_format": "ویرایش خودکار پست",
     "auto_metadata": "استخراج خودکار متادیتا",
 }
@@ -189,9 +188,7 @@ async def settings_callback(
 
         if action == "tg" and len(parts) >= 3:
             key = parts[2]
-            if key == "auto_assign_slot":
-                db.set_setting("auto_assign_slot", not config.AUTO_ASSIGN_SLOT)
-            elif key == "auto_format":
+            if key == "auto_format":
                 db.set_setting("auto_format", not config.AUTO_FORMAT)
             elif key == "auto_metadata":
                 db.set_setting("auto_metadata", not config.AUTO_METADATA)
@@ -199,7 +196,6 @@ async def settings_callback(
                 await answer()
                 return
             current = {
-                "auto_assign_slot": config.AUTO_ASSIGN_SLOT,
                 "auto_format": config.AUTO_FORMAT,
                 "auto_metadata": config.AUTO_METADATA,
             }[key]

@@ -112,6 +112,26 @@ class ViewTests(unittest.TestCase):
         self.assertTrue(any("نام" in label for label in labels))
         self._check_buttons(markup_edit)
 
+    def test_meta_view_bold_rules(self):
+        """نام انیمه و استودیو بولد نشوند؛ سال و فصل انتشار بولد باشند."""
+        text, _ = views.build_meta_view(SAMPLE_POST)
+        self.assertIn("🎬 نام: Psycho-Pass", text)
+        self.assertNotIn("<b>Psycho-Pass</b>", text)
+        self.assertIn("🏢 استودیو: Production I.G", text)
+        self.assertNotIn("<b>Production I.G</b>", text)
+        self.assertIn("📅 سال انتشار: <b>2012</b>", text)
+        self.assertIn("🌸 فصل انتشار: <b>پاییز</b>", text)
+
+    def test_new_post_card_bold_rules(self):
+        post = dict(SAMPLE_POST)
+        post["tentative_at"] = None
+        post["code"] = ""
+        text, _ = views.build_new_post_view(post, free_slot_hint="۱۴۰۵/۱۰/۰۹ — ۱۴:۰۰")
+        self.assertNotIn("<b>Psycho-Pass</b>", text)
+        self.assertNotIn("<b>Production I.G</b>", text)
+        self.assertIn("<b>پاییز</b>", text)
+        self.assertIn("نزدیک‌ترین اسلات آزاد", text)
+
     def test_schedule_views(self):
         post = dict(SAMPLE_POST)
         for builder in (

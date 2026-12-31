@@ -40,6 +40,11 @@ class FakeMessage:
         self.caption_entities = caption_entities or []
         self.photo = photo or []
         self.from_user = from_user
+        self.replies = []
+
+    async def reply_text(self, text=None, reply_markup=None, **kwargs):
+        self.replies.append((text, reply_markup))
+        return FakeSent(self.message_id)
 
 
 class FakeSent:

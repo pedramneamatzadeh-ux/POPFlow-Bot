@@ -1,10 +1,8 @@
 """دیسپچر دکمه‌های پنل مدیریت پست‌ها در پی‌وی + دکمه‌های پاپ‌آپ کانال."""
 
-import html
-import json
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from telegram import InlineKeyboardMarkup, Update
 from telegram.error import BadRequest, TelegramError
@@ -29,17 +27,14 @@ from ..services.buttons import (
     normalize_buttons,
     serialize_buttons,
 )
-from ..services.fields import format_post_entities
-from ..services.notify import notify_admins
 from ..services.post_flow import (
     create_post_from_message,
     notify_new_post,
     set_tentative_time,
-    update_dot_code,
 )
-from ..services.pv import PV_PANEL_KEY, clear_flow, close_panel, render_panel
+from ..services.pv import PV_PANEL_KEY, clear_flow, close_panel
 from ..services.slots import validate_future_schedule
-from ..utils import TEHRAN_TZ, dicts_to_entities, fmt_tehran, json_to_entities
+from ..utils import TEHRAN_TZ, json_to_entities
 from ..views import (
     build_button_inspector_view,
     build_buttons_view,

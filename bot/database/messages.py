@@ -1,7 +1,7 @@
 """پیام‌های خود ربات در چنل تست + صندوق پیام‌های غیرپستی (inbox)."""
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 

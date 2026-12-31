@@ -5,8 +5,7 @@
 """
 
 import html
-from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from telegram import InlineKeyboardMarkup
 
@@ -43,8 +42,7 @@ from .services.buttons import (
     group_buttons_by_row,
     normalize_buttons,
 )
-from .services.post_parse import EMPTY_METADATA
-from .utils import fmt_tehran, now_tehran, weekday_fa, _gregorian_to_jalali
+from .utils import fmt_tehran, now_tehran
 
 SEP = "━━━━━━━━━━━━━━━━"
 
@@ -71,6 +69,9 @@ META_EDIT_ORDER = (
     "anime_name", "season", "part", "episodes", "score", "genres",
     "age_rating", "release_year", "release_season", "studio", "summary",
 )
+
+# فیلدهایی که در کارت متادیتا بولد نمی‌شوند (درخواست صریح مالک: نام و استودیو)
+META_PLAIN_FIELDS = ("anime_name", "genres", "studio")
 
 FILTER_LABELS = {
     "all": "📋 همه",
@@ -141,7 +142,7 @@ def _meta_lines(post: Dict[str, Any]) -> List[str]:
     lines: List[str] = []
     name = (post.get("anime_name") or "").strip()
     if name:
-        lines.append(f"🎬 <b>{esc(name)}</b>")
+        lines.append(f"🎬 {esc(name)}")
 
     parts: List[str] = []
     if post.get("season"):
@@ -168,7 +169,7 @@ def _meta_lines(post: Dict[str, Any]) -> List[str]:
     if post.get("release_year"):
         parts.append(f"📅 سال انتشار: <b>{esc(post['release_year'])}</b>")
     if post.get("release_season"):
-        parts.append(f"🌸 فصل انتشار: {esc(post['release_season'])}")
+        parts.append(f"🌸 فصل انتشار: <b>{esc(post['release_season'])}</b>")
     if parts:
         lines.append("  |  ".join(parts))
 
@@ -205,7 +206,10 @@ def _truncate(text: str, limit: int = 60) -> str:
 # ---------------------------------------------------------------------------
 #  پیام پست جدید در پی‌وی
 # ---------------------------------------------------------------------------
-def build_new_post_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboardMarkup]:
+def build_new_post_view(
+    post: Dict[str, Any],
+    free_slot_hint: str = "",
+) -> Tuple[str, InlineKeyboardMarkup]:
     post_id = int(post["id"])
     lines = [f"🆕 <b>{Msg.NEW_POST_TITLE}</b>", SEP]
     lines.extend(_meta_lines(post) or ["🎬 <b>بدون نام</b>"])
@@ -217,7 +221,9 @@ def build_new_post_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboardMarkup
         lines.append("⚠️ این زمان «موقت» است؛ تا «تأیید نهایی انتشار» را نزنی چیزی ارسال نمی‌شود.")
     else:
         lines.append(f"🕐 زمان: <b>{Msg.NEW_POST_NO_TIME}</b>")
-        lines.append("💡 با «📅 زمان‌بندی» زمان موقت را مشخص کن.")
+        lines.append("💡 با «📅 زمان‌بندی» زمان موقت را مشخص کن؛ تا آن موقع زیر پست در چنل تست فقط «•» می‌ماند.")
+        if free_slot_hint:
+            lines.append(f"⏭ نزدیک‌ترین اسلات آزاد: <b>{esc(free_slot_hint)}</b>")
 
     rows: List[List[Any]] = []
     if _meta_pending(post.get("meta_status") or ""):
@@ -383,7 +389,7 @@ def build_post_detail_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboardMar
     )
     rows.append(
         [
-            ib("🔙 بازگشت به لیست", callback_data=f"pl:all:0"),
+            ib("🔙 بازگشت به لیست", callback_data="pl:all:0"),
             ib("منوی اصلی", callback_data="pmain"),
         ]
     )
@@ -414,6 +420,9 @@ def build_meta_view(post: Dict[str, Any], edit_mode: bool = False) -> Tuple[str,
             if key == "summary":
                 lines.append(f"{label}:")
                 lines.append(f"<blockquote>{esc(value)}</blockquote>")
+            elif key in META_PLAIN_FIELDS:
+                # نام انیمه، استودیو و ژانر بولد نمیشوند (درخواست مالک)
+                lines.append(f"{label}: {esc(value)}")
             else:
                 lines.append(f"{label}: <b>{esc(value)}</b>")
 
@@ -510,7 +519,7 @@ def build_schedule_day_view(
 
     max_days = calendar.monthrange(year, month)[1]
     lines = [
-        f"📅 <b>انتخاب روز</b>",
+        "📅 <b>انتخاب روز</b>",
         SEP,
         f"🎬 {esc(post_title(post))}",
         "",
@@ -796,7 +805,6 @@ def build_settings_view() -> Tuple[str, InlineKeyboardMarkup]:
     lines.append(_channel_line("main"))
     lines.append(_channel_line("photo"))
     lines.append(f"⏰ اسلات‌های پیش‌فرض: <b>{esc(', '.join(config.DEFAULT_SLOTS))}</b>")
-    lines.append(f"🤖 انتساب خودکار اسلات: {_on_off(config.AUTO_ASSIGN_SLOT)}")
     lines.append(f"✍️ ویرایش خودکار پست: {_on_off(config.AUTO_FORMAT)}")
     lines.append(f"📋 استخراج خودکار متادیتا: {_on_off(config.AUTO_METADATA)}")
     lines.append(f"🔌 API: <code>{esc(config.api_local_url)}</code>")
@@ -881,8 +889,7 @@ def build_settings_channels_view() -> Tuple[str, InlineKeyboardMarkup]:
 def build_settings_toggles_view() -> Tuple[str, InlineKeyboardMarkup]:
     lines = ["🔘 <b>تگل‌ها</b>", SEP]
     lines.append(
-        f"🤖 انتساب خودکار اسلات: {_on_off(config.AUTO_ASSIGN_SLOT)}\n"
-        "وقتی ادمین یادش برود زمان پست را تنظیم کند، نزدیک‌ترین اسلات آزاد به آن داده می‌شود."
+        "تگلهای این بخش ظاهر و رفتار ویرایش خودکار پستها را کنترل میکنند."
     )
     lines.append("")
     lines.append(
@@ -897,10 +904,6 @@ def build_settings_toggles_view() -> Tuple[str, InlineKeyboardMarkup]:
 
     rows = [
         [
-            ib(
-                "🤖 انتساب خودکار",
-                callback_data="st:tg:auto_assign_slot",
-            ),
             ib(
                 "✍️ ویرایش خودکار",
                 callback_data="st:tg:auto_format",

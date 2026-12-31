@@ -1,6 +1,5 @@
 """متادیتای انیمه‌ها — جدول anime_meta که در اختیار ربات آپلودر (API) قرار می‌گیرد."""
 
-import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 

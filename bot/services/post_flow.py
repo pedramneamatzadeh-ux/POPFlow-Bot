@@ -17,6 +17,7 @@ from ..utils import (
     build_post_code,
     dicts_to_entities,
     entities_dicts,
+    fmt_tehran,
     now_tehran,
     tehran_to_utc_iso,
 )
@@ -230,29 +231,32 @@ async def set_tentative_time(
     return code
 
 
-def find_auto_slot() -> Optional[datetime]:
-    """نزدیک‌ترین اسلات آزاد پیش‌فرض (یا None اگر پر است/غیرفعال)."""
-    if not config.AUTO_ASSIGN_SLOT:
-        return None
-
-    now = now_tehran()
-    return find_free_slot(
-        config.DEFAULT_SLOTS,
-        now,
-        lambda date_key: set(db.occupied_slot_times(date_key)),
-    )
-
-
 # ---------------------------------------------------------------------------
 #  اطلاع‌رسانی در پی‌وی
 # ---------------------------------------------------------------------------
+def next_free_slot_hint() -> str:
+    """متن پیشنهادی نزدیک‌ترین اسلات آزاد (برای یادآوری به ادمین)."""
+    slot = find_free_slot(
+        config.DEFAULT_SLOTS,
+        now_tehran(),
+        lambda date_key: set(db.occupied_slot_times(date_key)),
+    )
+    if slot is None:
+        return ""
+    return fmt_tehran(
+        tehran_to_utc_iso(slot.year, slot.month, slot.day, slot.hour, slot.minute),
+        with_gregorian=True,
+    )
+
+
 async def notify_new_post(
     context: ContextTypes.DEFAULT_TYPE,
     post: Dict[str, Any],
-    *,
-    auto_assigned: bool = False,
 ) -> None:
-    text, markup = build_new_post_view(post)
+    hint = ""
+    if not post.get("tentative_at"):
+        hint = next_free_slot_hint()
+    text, markup = build_new_post_view(post, free_slot_hint=hint)
     await notify_admins(context.bot, text, reply_markup=markup)
 
 
@@ -325,17 +329,15 @@ async def handle_channel_post(
     if dot_id:
         db.update_post(post_id, dot_msg_id=dot_id)
 
-    # ۳) انتساب خودکار زمان موقت (اگر ادمین یادش برود)
-    assigned = find_auto_slot()
-    if assigned is not None:
-        await set_tentative_time(context, post_id, assigned)
-    else:
-        schedule_refresh(context.bot)
+    # ۳) هیچ زمان‌بندی خودکاری انجام نمی‌شود: نقطهٔ زیر پست تا وقتی ادمین
+    #    خودش در پی‌وی «زمان‌بندی موقت» را ثبت نکرده، همان «•» می‌ماند و
+    #    بعد از ثبت، به شناسهٔ `#P...` تبدیل می‌شود.
+    schedule_refresh(context.bot)
 
     # ۴) اطلاع‌رسانی در پی‌وی ادمین‌ها
     post = db.get_post(post_id)
     if post:
-        await notify_new_post(context, post, auto_assigned=assigned is not None)
+        await notify_new_post(context, post)
 
 
 async def handle_channel_edit(

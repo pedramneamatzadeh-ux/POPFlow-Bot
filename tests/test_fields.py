@@ -10,6 +10,7 @@ if _ROOT not in sys.path:
 
 from bot.services.fields import (  # noqa: E402
     clean_label,
+    is_plain_label,
     format_post_entities,
     match_rule,
     needs_formatting,
@@ -61,6 +62,8 @@ class FieldParsingTests(unittest.TestCase):
 
     def test_longest_key_wins(self):
         rule = match_rule("فصل انتشار")
+        self.assertEqual(rule["action"], "bold_value")
+        rule = match_rule("فصل")
         self.assertEqual(rule["action"], "bold_numbers")
         rule = match_rule("رده سنی")
         self.assertEqual(rule["action"], "bold_value")
@@ -104,7 +107,6 @@ class FormattingTests(unittest.TestCase):
         self.assertTrue(SAMPLE[first["offset"]:first["offset"] + first["length"]].startswith("📝 خلاصه داستان:"))
 
     def test_text_is_not_changed(self):
-        entities = format_post_entities(SAMPLE)
         self.assertTrue(SAMPLE)
         # فقط entity اضافه می‌شود؛ متن خام دست‌نخورده است
         self.assertIn("📝 خلاصه داستان:", SAMPLE)
@@ -122,6 +124,35 @@ class FormattingTests(unittest.TestCase):
         existing = [{"type": "bold", "offset": 2, "length": 3}]
         entities = format_post_entities("📺 فصل: 2", existing)
         self.assertIn({"type": "bold", "offset": 2, "length": 3}, entities)
+
+    def test_release_season_is_bolded_with_year(self):
+        text = "📅 سال انتشار: 2012\n🌸 فصل انتشار: پاییز"
+        entities = format_post_entities(text)
+        values = {
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(entities, "bold")
+        }
+        self.assertEqual(values, {"2012", "پاییز"})
+
+    def test_anime_name_and_studio_are_never_bolded(self):
+        text = (
+            "🎬 نام انیمه: Psycho-Pass\n"
+            "🏢 استودیو: Production I.G\n"
+            "🏷 ژانر: اکشن\n"
+            "📺 فصل: 2\n"
+            "⭐ امتیاز: 8.6"
+        )
+        entities = format_post_entities(text)
+        values = {
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(entities, "bold")
+        }
+        self.assertEqual(values, {"2", "8.6"})
+
+    def test_plain_label_guard(self):
+        self.assertTrue(is_plain_label("نام انیمه"))
+        self.assertTrue(is_plain_label("استودیو"))
+        self.assertFalse(is_plain_label("سال انتشار"))
 
     def test_preview_contains_markdown(self):
         preview = preview_formatted_text("📺 فصل: 2\n⭐ امتیاز: 8.6")
