@@ -150,9 +150,63 @@ class FormattingTests(unittest.TestCase):
         self.assertTrue(needs_formatting(SAMPLE, []))
 
     def test_existing_entities_are_preserved(self):
-        existing = [{"type": "bold", "offset": 2, "length": 3}]
-        entities = format_post_entities("📺 فصل: 2", existing)
-        self.assertIn({"type": "bold", "offset": 2, "length": 3}, entities)
+        # entityهای غیر بولد (لینک/ایتالیک/کد) دست‌نخورده می‌مانند
+        text = "📺 فصل: 2"
+        existing = [{"type": "italic", "offset": 2, "length": 3}]
+        entities = format_post_entities(text, existing)
+        self.assertIn({"type": "italic", "offset": 2, "length": 3}, entities)
+
+    def test_wrong_bold_on_label_is_removed(self):
+        # اگر پست از قبل بولدِ برچسب را داشته باشد، باید پاک شود و فقط مقدار بولد بماند
+        text = "🍀 سال انتشار: 2026 Spring"
+        label_bold = [{"type": "bold", "offset": 0, "length": len("🍀 سال انتشار")}]
+        entities = format_post_entities(text, label_bold)
+        values = {
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(entities, "bold")
+        }
+        self.assertEqual(values, {"2026 Spring"})
+
+    def test_whole_line_bold_is_trimmed_to_value(self):
+        text = "⭐️ امتیاز: 8.51"
+        whole = [{"type": "bold", "offset": 0, "length": len(text)}]
+        entities = format_post_entities(text, whole)
+        values = {
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(entities, "bold")
+        }
+        self.assertEqual(values, {"8.51"})
+
+    def test_existing_quote_does_not_swallow_studio_line(self):
+        text = (
+            "🤝 استودیو سازنده: Studio Kafka\n\n"
+            "🧧 خلاصه داستان ( کلیک کنید )\n\n"
+            "🌸 @POPAnimes\n"
+        )
+        # نقل‌قول قبلی که تا آخر پیام کشیده شده بود
+        existing = [{"type": "blockquote", "offset": 0, "length": len(text)}]
+        entities = format_post_entities(text, existing)
+        quotes = [
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(entities, "blockquote")
+        ]
+        self.assertEqual(len(quotes), 1)
+        self.assertTrue(quotes[0].startswith("🧧 خلاصه داستان"))
+        self.assertNotIn("POPAnimes", quotes[0])
+        self.assertNotIn("Studio Kafka", quotes[0])
+
+    def test_quote_stops_at_emoji_led_line_without_colon(self):
+        text = (
+            "🧧 خلاصه داستان ( کلیک کنید )\n"
+            "🤝 استودیو سازنده Studio Kafka\n"
+            "🌸 @POPAnimes\n"
+        )
+        quotes = [
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(format_post_entities(text), "blockquote")
+        ]
+        self.assertEqual(len(quotes), 1)
+        self.assertNotIn("Studio Kafka", quotes[0])
 
     def test_release_season_is_bolded_with_year(self):
         text = "📅 سال انتشار: 2012\n🌸 فصل انتشار: پاییز"

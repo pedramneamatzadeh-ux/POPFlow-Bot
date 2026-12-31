@@ -136,18 +136,18 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
             "📌 نام انگلیسی: Tougen Anki\n"
             "📌 نام فارسی: توگن آنکی\n"
             "――――――――――――\n"
-            "🏵 فصل: **1**\n"
-            "✨ تعداد قسمت: **12**\n"
+            "🏵 فصل: 1\n"
+            "✨ تعداد قسمت: 12\n"
             "🕯 وضعیت: پایان یافته\n"
             "🎭 ژانر: #اکشن #فانتزی\n\n"
             "🟩 اطلاعات تکمیلی 🟩\n"
             "――――――――――――\n"
-            "⏱️ زمان: هر قسمت **24** دقیقه\n"
-            "👥 رده سنی: **+16**\n"
+            "⏱️ زمان: هر قسمت 24 دقیقه\n"
+            "👥 رده سنی: +16\n"
             "📍 ساخت: ژاپن\n"
             "💬 زبان: ژاپنی\n"
-            "⭐️ امتیاز: **8.1**\n"
-            "🍀 سال انتشار: **2024 Spring**\n"
+            "⭐️ امتیاز: 8.1\n"
+            "🍀 سال انتشار: 2024 Spring\n"
             "🤝 استودیو سازنده: Studio X\n\n"
             "🧧 خلاصه داستان ( کلیک کنید )\n\n"
             "📥 Box Download\n"
@@ -195,6 +195,128 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
                 for e in new_entities
             )
         )
+
+    async def test_raw_markdown_is_cleaned_and_formatted(self):
+        """اگر پست با مارکداون خام بیاید، ستاره‌ها حذف و به بولد درست تبدیل شوند."""
+        text = (
+            "**⛩ Anime: Tougen Anki**\n\n"
+            "📌 نام انگلیسی: Tougen Anki\n"
+            "📌 نام فارسی: توگن آنکی\n"
+            "――――――――――――\n"
+            "🏵 فصل: 1\n"
+            "✨ تعداد قسمت: 12\n"
+            "🕯 وضعیت: پایان یافته\n"
+            "🎭 ژانر: #اکشن\n\n"
+            "🟩 اطلاعات تکمیلی 🟩\n"
+            "――――――――――――\n"
+            "⏱️ زمان: هر قسمت 24 دقیقه\n"
+            "👥 رده سنی: +16\n"
+            "📍 ساخت: ژاپن\n"
+            "💬 زبان: ژاپنی\n"
+            "⭐️ امتیاز: 8.1\n"
+            "**🍀 سال انتشار: 2024 Spring**\n"
+            "🤝 استودیو سازنده: Studio X\n\n"
+            "> 🧧 خلاصه داستان ( [کلیک کنید](https://t.me/x/1) )\n\n"
+            "🌸 @POPAnimes\n"
+            "🏷 #Tougen_Anki\n"
+        )
+        message = FakeMessage(505, TEST_CHAT, text=text)
+        update = make_update(message=message, chat=TEST_CHAT, user=None)
+        await handle_channel_post(update, self.context)
+
+        edits = self.bot.calls_of("edit_message_text")
+        post_edits = [e for e in edits if e.get("message_id") == 505]
+        self.assertEqual(len(post_edits), 1)
+        new_text = post_edits[0]["text"]
+        self.assertNotIn("**", new_text)
+        self.assertNotIn("> ", new_text)
+        self.assertIn("کلیک کنید", new_text)
+
+        new_entities = post_edits[0]["entities"]
+        bold = [
+            new_text[e.offset:e.offset + e.length]
+            for e in new_entities
+            if getattr(e, "type", "") == "bold"
+        ]
+        self.assertIn("2024 Spring", bold)
+        self.assertNotIn("🍀 سال انتشار", bold)
+        self.assertNotIn("⛩ Anime: Tougen Anki", bold)
+
+        links = [
+            e for e in new_entities if getattr(e, "type", "") == "text_link"
+        ]
+        self.assertEqual(len(links), 1)
+        self.assertEqual(getattr(links[0], "url", ""), "https://t.me/x/1")
+
+        quotes = [
+            new_text[e.offset:e.offset + e.length]
+            for e in new_entities
+            if getattr(e, "type", "") == "blockquote"
+        ]
+        self.assertEqual(len(quotes), 1)
+        self.assertTrue(quotes[0].startswith("🧧 خلاصه داستان"))
+
+        # متن تمیزشده در دیتابیس هم ذخیره شود
+        post = db.get_post_by_test_message(-100123, 505)
+        self.assertNotIn("**", post["text"])
+        self.assertEqual(post["anime_name"], "Tougen Anki")
+
+    async def test_wrong_existing_entities_are_cleaned_up(self):
+        """اگر پست از قبل بولد/نقل‌قول نادرست داشته باشد، ربات درستش می‌کند."""
+        text = (
+            "⛩ Anime: Tougen Anki\n\n"
+            "📌 نام انگلیسی: Tougen Anki\n"
+            "📌 نام فارسی: توگن آنکی\n"
+            "――――――――――――\n"
+            "🏵 فصل: 1\n"
+            "✨ تعداد قسمت: 12\n"
+            "🕯 وضعیت: پایان یافته\n"
+            "🎭 ژانر: #اکشن\n\n"
+            "🟩 اطلاعات تکمیلی 🟩\n"
+            "――――――――――――\n"
+            "⏱️ زمان: هر قسمت 24 دقیقه\n"
+            "👥 رده سنی: +16\n"
+            "📍 ساخت: ژاپن\n"
+            "💬 زبان: ژاپنی\n"
+            "⭐️ امتیاز: 8.1\n"
+            "🍀 سال انتشار: 2024 Spring\n"
+            "🤝 استودیو سازنده: Studio X\n\n"
+            "🧧 خلاصه داستان ( کلیک کنید )\n\n"
+            "🌸 @POPAnimes\n"
+            "🏷 #Tougen_Anki\n"
+        )
+        year_line = "🍀 سال انتشار: 2024 Spring"
+        year_offset = text.index(year_line)
+        summary_offset = text.index("🧧 خلاصه")
+        existing = [
+            # هوش مصنوعی کل خط سال انتشار را بولد کرده بود
+            {"type": "bold", "offset": year_offset, "length": len(year_line)},
+            # و نقل‌قول را تا آخر پیام کشیده بود (شامل خط استودیو و امضا)
+            {"type": "blockquote", "offset": summary_offset, "length": len(text) - summary_offset},
+        ]
+        message = FakeMessage(404, TEST_CHAT, text=text, entities=existing)
+        update = make_update(message=message, chat=TEST_CHAT, user=None)
+        await handle_channel_post(update, self.context)
+
+        edits = self.bot.calls_of("edit_message_text")
+        post_edits = [e for e in edits if e.get("message_id") == 404]
+        self.assertEqual(len(post_edits), 1, "ربات باید پیام را ادیت کند")
+        new_entities = post_edits[0]["entities"]
+        bold = [
+            text[e.offset:e.offset + e.length]
+            for e in new_entities
+            if getattr(e, "type", "") == "bold"
+        ]
+        self.assertIn("2024 Spring", bold)
+        self.assertNotIn("🍀 سال انتشار", bold)
+        quotes = [
+            text[e.offset:e.offset + e.length]
+            for e in new_entities
+            if getattr(e, "type", "") == "blockquote"
+        ]
+        self.assertEqual(len(quotes), 1)
+        self.assertNotIn("Studio X", quotes[0])
+        self.assertNotIn("POPAnimes", quotes[0])
 
     async def test_non_post_message_goes_to_inbox(self):
         message = FakeMessage(202, TEST_CHAT, text="سلام، این یک متن عمومی است")

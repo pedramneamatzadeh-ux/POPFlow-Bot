@@ -30,6 +30,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..utils import merge_entities, normalize_digits
+from .md_clean import strip_markdown
 
 # ---------------------------------------------------------------------------
 #  قوانین فرمت‌دهی
@@ -284,20 +285,77 @@ def _number_spans(value: str) -> List[Tuple[int, int]]:
     ]
 
 
+def _subtract(ranges, cuts):
+    """بازه‌های `ranges` را به تکه‌های بیرون از `cuts` می‌شکند."""
+    cuts = sorted((max(0, int(s)), int(e)) for s, e in cuts if e > s)
+    pieces: List[Tuple[int, int]] = []
+    for start, end in ranges:
+        cursor = start
+        for cut_start, cut_end in cuts:
+            if cut_end <= cursor:
+                continue
+            if cut_start >= end:
+                break
+            if cut_start > cursor:
+                pieces.append((cursor, min(cut_start, end)))
+            cursor = max(cursor, cut_end)
+            if cursor >= end:
+                break
+        if cursor < end:
+            pieces.append((cursor, end))
+    return [(s, e) for s, e in pieces if e > s]
+
+
+def _intersect(rng, allowed):
+    """اشتراک یک بازه با مجموعهٔ بازه‌های مجاز."""
+    start, end = rng
+    pieces: List[Tuple[int, int]] = []
+    for lo, hi in sorted(allowed):
+        left, right = max(start, lo), min(end, hi)
+        if right > left:
+            pieces.append((left, right))
+    return pieces
+
+
+def is_emoji_led(line: str) -> bool:
+    """آیا سطر با ایموجی/نماد شروع می‌شود؟ (یعنی سطر فیلد/بخش جدید است)
+
+    هر سطری که با ایموجی شروع شود، شروع یک فیلد یا بخش تازه است و بلوک
+    نقل‌قولِ خلاصه/هشدار نباید آن را قورت بدهد.
+    """
+    text = (line or "").strip()
+    if not text:
+        return False
+    first = text[0]
+    if first.isalnum() or first == "_" or "\u0600" <= first <= "\u06FF":
+        return False
+    return True
+
+
 def format_post_entities(
     text: str,
     entities: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    """فهرست نهایی entityها را برمی‌گرداند (entityهای قبلی + جدید، بدون تکرار).
+    """فهرست نهایی entityها را برمی‌گرداند (تمیزکاری entityهای قبلی + جدید).
 
-    متن هرگز تغییر نمی‌کند؛ فقط entity اضافه می‌شود.
+    متن هرگز تغییر نمی‌شود؛ فقط entityها اضافه/حذف می‌شوند. سه کار انجام می‌شود:
+      ۱) بولدهای درست (طبق FORMAT_RULES) اضافه می‌شوند؛
+      ۲) بلوک‌های نقل‌قول (خلاصه/هشدار) اضافه می‌شوند؛
+      ۳) بولد/نقل‌قولِ نادرستِ قبلی پاک می‌شود تا نتیجه دقیقاً همان چیزی باشد
+         که خواسته شده — مثلاً اگر پست از قبل بولدِ «🍀 سال انتشار:» را داشته
+         باشد، فقط «2026 Spring» بولد می‌ماند و بلوک نقل‌قول روی خط استودیو
+         امتداد پیدا نمی‌کند.
     """
     if not text:
         return list(entities or [])
 
     base = [dict(item) for item in (entities or [])]
-    added: List[Dict[str, Any]] = []
     lines = list(_iter_lines(text))
+
+    bold_ranges: List[Tuple[int, int]] = []
+    quote_ranges: List[Tuple[int, int]] = []
+    # نواحی‌ای که بولد در آن‌ها مجاز نیست (خط فیلد به‌جز مقدار، خطوط بدون بولد، ...)
+    strip_zones: List[Tuple[int, int]] = []
 
     index = 0
     while index < len(lines):
@@ -309,40 +367,26 @@ def format_post_entities(
 
         label, value, value_start, value_end = parsed
         rule = match_rule(label)
-        if rule is None or is_plain_label(label):
-            index += 1
-            continue
+        plain = is_plain_label(label)
+        action = rule["action"] if rule else None
+        if plain:
+            action = None
 
-        action = rule["action"]
-
+        line_bold: List[Tuple[int, int]] = []
         if action == "bold_value":
             if value_end > value_start:
-                added.append(
-                    {
-                        "type": "bold",
-                        "offset": line_start + value_start,
-                        "length": value_end - value_start,
-                    }
-                )
-            index += 1
-            continue
-
-        if action == "bold_numbers":
+                line_bold.append((line_start + value_start, line_start + value_end))
+        elif action == "bold_numbers":
             for num_start, num_end in _number_spans(value):
-                added.append(
-                    {
-                        "type": "bold",
-                        "offset": line_start + value_start + num_start,
-                        "length": num_end - num_start,
-                    }
+                line_bold.append(
+                    (line_start + value_start + num_start, line_start + value_start + num_end)
                 )
-            index += 1
-            continue
+
+        bold_ranges.extend(line_bold)
 
         if action == "quote":
-            # بلوک نقل‌قول: از همین سطر تا قبل از سطر برچسب‌دار بعدی
-            # (برای هشدار: تا اولین خط خالی، تا پاراگراف بعدی قورت داده نشود)
-            stop_at_blank = bool(rule.get("stop_at_blank"))
+            # بلوک نقل‌قول: از همین سطر تا قبل از سطر بعدیِ «فیلد/بخش»
+            # (خط خالی، سطر ایموجی‌دار، برچسب‌دار، امضای کانال یا خط جداکننده)
             last_end = line_end
             next_index = index + 1
             while next_index < len(lines):
@@ -351,36 +395,91 @@ def format_post_entities(
                     break
                 if is_quote_stop(next_text):
                     break
+                if is_emoji_led(next_text):
+                    break
                 if not next_text.strip():
-                    if stop_at_blank:
-                        break
-                    next_index += 1
-                    continue
+                    break
                 last_end = next_end
                 next_index += 1
             if last_end > line_start:
-                added.append(
-                    {
-                        "type": "blockquote",
-                        "offset": line_start,
-                        "length": last_end - line_start,
-                    }
-                )
+                quote_ranges.append((line_start, last_end))
+            # روی خودِ سطر خلاصه/هشدار بولد مجاز نیست
+            strip_zones.extend(_subtract([(line_start, line_end)], line_bold))
             index = next_index
             continue
 
+        # هر سطر فیلد: فقط بولدهای محاسبه‌شده مجازند؛ بقیهٔ بولدها پاک می‌شوند
+        strip_zones.extend(_subtract([(line_start, line_end)], line_bold))
         index += 1
 
-    return merge_entities(base, added)
+    cleaned: List[Dict[str, Any]] = []
+    for entity in base:
+        try:
+            etype = str(entity.get("type") or "")
+            offset = int(entity.get("offset", 0))
+            length = int(entity.get("length", 0))
+        except (TypeError, ValueError):
+            continue
+        if not etype or length <= 0 or offset < 0:
+            continue
+
+        rng = [(offset, offset + length)]
+        if etype == "bold":
+            # بولد قبلی فقط بیرون از نواحی ممنوعه و بیرون از بولدهای محاسبه‌شده می‌ماند
+            pieces = _subtract(_subtract(rng, strip_zones), bold_ranges)
+        elif etype == "blockquote":
+            # نقل‌قول قبلی فقط داخل بلوک‌های محاسبه‌شده می‌ماند (بقیه‌اش حذف می‌شود)
+            pieces = []
+            for start, end in _subtract(rng, quote_ranges):
+                pieces.extend(_intersect((start, end), quote_ranges))
+        else:
+            pieces = rng
+
+        for start, end in pieces:
+            if end <= start:
+                continue
+            item = dict(entity)
+            item["offset"] = start
+            item["length"] = end - start
+            cleaned.append(item)
+
+    added: List[Dict[str, Any]] = [
+        {"type": "bold", "offset": start, "length": end - start}
+        for start, end in bold_ranges
+        if end > start
+    ]
+    added.extend(
+        {"type": "blockquote", "offset": start, "length": end - start}
+        for start, end in quote_ranges
+        if end > start
+    )
+
+    return merge_entities(cleaned, added)
+
+
+def build_formatted_text(
+    text: str,
+    entities: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """متن نهایی + entityهای نهایی پست را می‌سازد.
+
+    اول مارکداون خام (اگر پست بدون parse_mode آمده باشد) به entity تبدیل و از متن
+    حذف می‌شود، بعد قالب‌بندی خودکار (بولد/نقل‌قول) اعمال می‌شود.
+    """
+    clean_text, md_entities = strip_markdown(text)
+    base = merge_entities([dict(e) for e in (entities or [])], md_entities)
+    return clean_text, format_post_entities(clean_text, base)
 
 
 def needs_formatting(
     text: str,
     entities: Optional[List[Dict[str, Any]]] = None,
 ) -> bool:
-    """آیا entity جدیدی برای اعمال وجود دارد؟ (برای جلوگیری از ویرایش تکراری)"""
+    """آیا چیزی برای اعمال وجود دارد؟ (متن یا entity باید عوض شود)"""
+    final_text, final = build_formatted_text(text, entities)
+    if final_text != text:
+        return True
     current = merge_entities([dict(e) for e in (entities or [])], [])
-    final = format_post_entities(text, entities)
     current_keys = {
         (item.get("type"), item.get("offset"), item.get("length"))
         for item in current
@@ -389,7 +488,7 @@ def needs_formatting(
         (item.get("type"), item.get("offset"), item.get("length"))
         for item in final
     }
-    return bool(final_keys - current_keys)
+    return bool(final_keys ^ current_keys)
 
 
 def preview_formatted_text(text: str) -> str:
