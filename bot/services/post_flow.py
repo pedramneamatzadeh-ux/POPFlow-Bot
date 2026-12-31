@@ -18,12 +18,14 @@ from ..utils import (
     dicts_to_entities,
     entities_dicts,
     fmt_tehran,
+    merge_entities,
     now_tehran,
     tehran_to_utc_iso,
 )
 from ..views import build_new_post_view
 from .channel_panel import schedule_refresh
-from .fields import format_post_entities, needs_formatting
+from .fields import build_formatted_text, needs_formatting
+from .md_clean import strip_markdown
 from .notify import notify_admins
 from .post_parse import extract_metadata, has_any_metadata, looks_like_post
 from .slots import find_free_slot
@@ -67,6 +69,18 @@ def _message_photo(message: Any) -> Tuple[bool, str]:
         return True, photos[-1].file_id
     except Exception:  # noqa: BLE001
         return False, ""
+
+
+def clean_post_text(
+    text: str,
+    entities: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """مارکداون خام را به entity تبدیل و از متن حذف می‌کند (اگر وجود داشت)."""
+    clean_text, md_entities = strip_markdown(text)
+    if clean_text == text and not md_entities:
+        return text, list(entities or [])
+    merged = merge_entities([dict(e) for e in (entities or [])], md_entities)
+    return clean_text, merged
 
 
 def create_post_from_message(
@@ -115,32 +129,44 @@ async def apply_auto_format(
     message_id: int,
     text: str,
     entities: List[Dict[str, Any]],
-) -> bool:
-    """بولد/نقل‌قول خودکار را اعمال می‌کند. True یعنی ویرایش انجام شد."""
-    if not config.AUTO_FORMAT:
-        return False
-    if not needs_formatting(text, entities):
-        return False
+) -> Optional[str]:
+    """بولد/نقل‌قول خودکار را اعمال می‌کند.
 
-    new_entities = format_post_entities(text, entities)
+    خروجی: متن نهاییِ پست اگر ویرایشی انجام شد، وگرنه None.
+    متن نهایی ممکن است با متن ورودی فرق داشته باشد چون مارکداون خام
+    (مثل «**سال انتشار: 2026**») هم تمیز می‌شود.
+    """
+    if not config.AUTO_FORMAT:
+        return None
+    if not needs_formatting(text, entities):
+        return None
+
+    final_text, new_entities = build_formatted_text(text, entities)
     try:
         await context.bot.edit_message_text(
             chat_id=chat_id,
             message_id=message_id,
-            text=text,
+            text=final_text,
             entities=dicts_to_entities(new_entities),
         )
-        return True
     except BadRequest as exc:
         if "not modified" in str(exc).lower():
-            return False
+            return None
         logger.warning("ویرایش خودکار پست %s ناموفق بود: %s", message_id, exc)
         await notify_admins(context.bot, Msg.FORMAT_FAILED.format(error=str(exc)))
-        return False
+        return None
     except TelegramError as exc:
         logger.warning("ویرایش خودکار پست %s ناموفق بود: %s", message_id, exc)
         await notify_admins(context.bot, Msg.FORMAT_FAILED.format(error=str(exc)))
-        return False
+        return None
+
+    logger.info(
+        "قالب‌بندی خودکار پست %s اعمال شد (%d entity، متن %d نویسه)",
+        message_id,
+        len(new_entities),
+        len(final_text),
+    )
+    return final_text
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +333,9 @@ async def handle_channel_post(
         )
         return
 
+    # مارکداون خام (اگر پست بدون parse_mode آمده باشد) قبل از ثبت تمیز می‌شود
+    text, entities = clean_post_text(text, entities)
+
     has_photo, photo_file_id = _message_photo(message)
     created_by = update.effective_user.id if update.effective_user else 0
 
@@ -323,6 +352,11 @@ async def handle_channel_post(
 
     # ۱) ویرایش خودکار متن پست (بولد/نقل‌قول)
     await apply_auto_format(context, chat_id, message_id, text, entities)
+    _, final_entities = build_formatted_text(text, entities)
+    db.update_post(
+        post_id,
+        entities_json=json.dumps(final_entities, ensure_ascii=False),
+    )
 
     # ۲) نقطهٔ بعد از پست
     dot_id = await send_dot_message(context, chat_id, reply_to=message_id)
@@ -364,6 +398,7 @@ async def handle_channel_edit(
     if not text.strip():
         return
 
+    text, entities = clean_post_text(text, entities)
     text_changed = (post.get("text") or "").strip() != text.strip()
 
     db.update_post(
@@ -396,4 +431,9 @@ async def handle_channel_edit(
 
     # ویرایش خودکار (idempotent — اگر قبلاً اعمال شده باشد کاری نمی‌کند)
     await apply_auto_format(context, chat_id, int(message.message_id), text, entities)
+    _, final_entities = build_formatted_text(text, entities)
+    db.update_post(
+        post["id"],
+        entities_json=json.dumps(final_entities, ensure_ascii=False),
+    )
     schedule_refresh(context.bot)
