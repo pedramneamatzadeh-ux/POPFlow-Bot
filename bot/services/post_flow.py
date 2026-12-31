@@ -264,6 +264,29 @@ async def set_tentative_time(
     return code
 
 
+async def clear_tentative_time(
+    context: ContextTypes.DEFAULT_TYPE,
+    post_id: int,
+) -> None:
+    """زمان‌بندی پست را پاک می‌کند و نقطهٔ زیر پست را به «•» برمی‌گرداند."""
+    db.clear_tentative(int(post_id))
+    post = db.get_post(int(post_id))
+    if post and post.get("dot_msg_id"):
+        dot_id = int(post["dot_msg_id"])
+        chat_id = int(post.get("test_chat_id") or 0) or db.channel_chat_id("test")
+        if chat_id:
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=chat_id, message_id=dot_id, text="•"
+                )
+            except BadRequest as exc:
+                if "not modified" not in str(exc).lower():
+                    logger.debug("بازگرداندن نقطه ناموفق بود: %s", exc)
+            except TelegramError as exc:
+                logger.debug("بازگرداندن نقطه ناموفق بود: %s", exc)
+    schedule_refresh(context.bot)
+
+
 # ---------------------------------------------------------------------------
 #  اطلاع‌رسانی در پی‌وی
 # ---------------------------------------------------------------------------

@@ -149,6 +149,7 @@ class CoreMixin:
             )
 
         self._migrate()
+        self._backfill_button_uids()
         self._drop_obsolete_settings()
         self._import_env_settings()
         self._load_settings()

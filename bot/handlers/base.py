@@ -16,7 +16,7 @@ from ..constants import (
 )
 from ..database import db
 from ..decorators import admin_only, owner_only
-from ..keyboards import main_menu_for
+from ..keyboards import main_menu_for  # noqa: F401
 from ..services.channel_panel import send_or_update_panel
 from ..services.pv import render_panel
 from ..views import build_posts_list_view, build_settings_view
@@ -116,15 +116,12 @@ async def handle_unknown_text(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    """متن‌های ناشناس در پی‌وی: فقط منوی اصلی را نشان می‌دهد (بدون شلوغی)."""
-    message = update.effective_message
-    if message is None:
-        return
-    user = update.effective_user
-    await message.reply_text(
-        Msg.MAIN_MENU_PROMPT,
-        reply_markup=main_menu_for(user.id if user else None),
-    )
+    """متن‌های ناشناس در پی‌وی نادیده گرفته می‌شوند.
+
+    طبق درخواست کاربر: پیام بی‌ربط نباید «منوی اصلی» را بفرستد. منوی اصلی فقط با
+    دستور /start یا دکمهٔ «منوی اصلی» باز می‌شود.
+    """
+    return
 
 
 async def start_manual_post(
