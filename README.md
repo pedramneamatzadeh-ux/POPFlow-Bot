@@ -231,7 +231,7 @@ tests/                   unittest — بدون شبکه، با فِیک‌های
 ## تست‌ها
 
 ```bash
-.venv/bin/python tests/run_all.py          # همه (۱۱۵ تست)
+.venv/bin/python tests/run_all.py          # همه (۱۱۸ تست)
 .venv/bin/python tests/test_fields.py      # قالب‌بندی خودکار
 .venv/bin/python tests/test_parse.py       # استخراج متادیتا
 .venv/bin/python tests/test_buttons.py     # دکمه‌ها
@@ -243,6 +243,7 @@ tests/                   unittest — بدون شبکه، با فِیک‌های
 .venv/bin/python tests/test_api.py         # لایهٔ داده + HTTP سرور API
 .venv/bin/python tests/test_utils.py       # شناسهٔ پست، اعداد، لینک پیام
 .venv/bin/python tests/test_panel.py       # پنل پینشدهٔ چنل تست (نمای روز/هفته)
+.venv/bin/python tests/test_application.py  # ساخت Application و ثبت هندلرها
 ```
 
 تست‌ها شبکه نمی‌خواهند؛ `tests/fakes.py` تلگرام را فِیک می‌کند و هر تست با دیتابیس
