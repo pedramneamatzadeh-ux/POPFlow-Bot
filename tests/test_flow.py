@@ -20,6 +20,7 @@ from bot.database import db  # noqa: E402
 from bot.handlers.inputs import handle_text_input  # noqa: E402
 from bot.handlers.posts import dispatch_callback  # noqa: E402
 from bot.services.post_flow import handle_channel_edit, handle_channel_post  # noqa: E402
+from bot.utils import py_index_to_utf16  # noqa: E402
 from fakes import (  # noqa: E402
     FakeBot,
     FakeChat,
@@ -28,6 +29,7 @@ from fakes import (  # noqa: E402
     FakeQuery,
     FakeUser,
     make_update,
+    py_entities,
 )
 
 POST_TEXT = """🎬 Psycho-Pass
@@ -174,15 +176,13 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         edits = self.bot.calls_of("edit_message_text")
         post_edits = [e for e in edits if e.get("message_id") == 303]
         self.assertEqual(len(post_edits), 1)
-        new_entities = post_edits[0]["entities"]
-        bold = [
-            e for e in new_entities if getattr(e, "type", "") == "bold"
-        ]
+        new_entities = py_entities(text, post_edits[0]["entities"])
+        bold = [e for e in new_entities if e["type"] == "bold"]
         self.assertTrue(bold, "مقادیر باید بولد شوند")
         quotes = [
-            text[e.offset:e.offset + e.length]
+            text[e["offset"]:e["offset"] + e["length"]]
             for e in new_entities
-            if getattr(e, "type", "") == "blockquote"
+            if e["type"] == "blockquote"
         ]
         self.assertEqual(len(quotes), 1)
         self.assertTrue(quotes[0].startswith("🧧 خلاصه داستان"))
@@ -191,7 +191,7 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any(chunk in q for q in quotes))
         self.assertFalse(
             any(
-                "Box Download" in text[e.offset:e.offset + e.length]
+                "Box Download" in text[e["offset"]:e["offset"] + e["length"]]
                 for e in new_entities
             )
         )
@@ -232,26 +232,24 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("> ", new_text)
         self.assertIn("کلیک کنید", new_text)
 
-        new_entities = post_edits[0]["entities"]
+        new_entities = py_entities(new_text, post_edits[0]["entities"])
         bold = [
-            new_text[e.offset:e.offset + e.length]
+            new_text[e["offset"]:e["offset"] + e["length"]]
             for e in new_entities
-            if getattr(e, "type", "") == "bold"
+            if e["type"] == "bold"
         ]
         self.assertIn("2024 Spring", bold)
         self.assertNotIn("🍀 سال انتشار", bold)
         self.assertNotIn("⛩ Anime: Tougen Anki", bold)
 
-        links = [
-            e for e in new_entities if getattr(e, "type", "") == "text_link"
-        ]
+        links = [e for e in new_entities if e["type"] == "text_link"]
         self.assertEqual(len(links), 1)
-        self.assertEqual(getattr(links[0], "url", ""), "https://t.me/x/1")
+        self.assertEqual(links[0].get("url", ""), "https://t.me/x/1")
 
         quotes = [
-            new_text[e.offset:e.offset + e.length]
+            new_text[e["offset"]:e["offset"] + e["length"]]
             for e in new_entities
-            if getattr(e, "type", "") == "blockquote"
+            if e["type"] == "blockquote"
         ]
         self.assertEqual(len(quotes), 1)
         self.assertTrue(quotes[0].startswith("🧧 خلاصه داستان"))
@@ -301,22 +299,96 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         edits = self.bot.calls_of("edit_message_text")
         post_edits = [e for e in edits if e.get("message_id") == 404]
         self.assertEqual(len(post_edits), 1, "ربات باید پیام را ادیت کند")
-        new_entities = post_edits[0]["entities"]
+        new_entities = py_entities(text, post_edits[0]["entities"])
         bold = [
-            text[e.offset:e.offset + e.length]
+            text[e["offset"]:e["offset"] + e["length"]]
             for e in new_entities
-            if getattr(e, "type", "") == "bold"
+            if e["type"] == "bold"
         ]
         self.assertIn("2024 Spring", bold)
         self.assertNotIn("🍀 سال انتشار", bold)
         quotes = [
-            text[e.offset:e.offset + e.length]
+            text[e["offset"]:e["offset"] + e["length"]]
             for e in new_entities
-            if getattr(e, "type", "") == "blockquote"
+            if e["type"] == "blockquote"
         ]
         self.assertEqual(len(quotes), 1)
         self.assertNotIn("Studio X", quotes[0])
         self.assertNotIn("POPAnimes", quotes[0])
+
+    async def test_telegram_utf16_offsets_match_the_right_substrings(self):
+        """ریگرسیون: آفست‌های تلگرام UTF-16 است؛ ایموجی‌ها نباید بولد را جابه‌جا کنند.
+
+        پست واقعیِ چنل تست (Strike the Blood Final) — قبلاً به‌خاطر ایموجی‌ها، بولد
+        روی «ل» از «فصل» می‌افتاد به‌جای «5».
+        """
+        text = (
+            "⛩ Anime: Strike the Blood Final\n\n"
+            "📌 نام انگلیسی: Strike the Blood Final\n"
+            "📌 نام فارسی: استرایک د بلاد: پایان\n"
+            "――――――――――――\n"
+            "🏵 فصل: 5\n"
+            "✨ تعداد قسمت: 4\n"
+            "🕯 وضعیت: پایان یافته\n"
+            "🎭 ژانر: #اکشن #فانتزی #ایچی #حرمسرا #مدرسه_ای #فانتزی_شهری #خون_آشام\n\n"
+            "🟩 اطلاعات تکمیلی 🟩\n"
+            "――――――――――――\n"
+            "⏱️ زمان: هر قسمت 26 دقیقه\n"
+            "👥 رده سنی: +17\n"
+            "📍 ساخت: ژاپن\n"
+            "💬 زبان: ژاپنی\n"
+            "⭐️ امتیاز: 6.90\n"
+            "☃️ سال انتشار: 2022 Winter\n"
+            "🤝 استودیو سازنده: Connect\n\n"
+            "🧧 خلاصه داستان ( کلیک کنید )\n\n"
+            "❗️| این انیمه حاوی صحنه هایی است که برای تمام سنین مناسب نمی باشد.\n\n"
+            "🌸 @POPAnimes\n"
+            "🏷 #Strike_the_Blood #استرایک_د_بلاد\n"
+        )
+        message = FakeMessage(606, TEST_CHAT, text=text)
+        update = make_update(message=message, chat=TEST_CHAT, user=None)
+        await handle_channel_post(update, self.context)
+
+        edits = self.bot.calls_of("edit_message_text")
+        post_edits = [e for e in edits if e.get("message_id") == 606]
+        self.assertEqual(len(post_edits), 1)
+
+        sent = post_edits[0]["entities"]
+        # آفست‌های ارسال‌شده باید UTF-16 باشند، نه ایندکس پایتون
+        self.assertTrue(
+            any(
+                py_index_to_utf16(text, e.offset) != e.offset
+                for e in sent
+            ),
+            "آفست‌های ارسالی باید به UTF-16 تبدیل شده باشند",
+        )
+
+        decoded = py_entities(text, sent)
+        bold = {
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in decoded
+            if e["type"] == "bold"
+        }
+        self.assertEqual(bold, {"5", "4", "26", "+17", "6.90", "2022 Winter"})
+
+        quotes = [
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in decoded
+            if e["type"] == "blockquote"
+        ]
+        self.assertEqual(len(quotes), 2)
+        self.assertTrue(quotes[0].startswith("🧧 خلاصه داستان"))
+        self.assertTrue(quotes[1].startswith("❗️|"))
+        self.assertNotIn("POPAnimes", quotes[1])
+        self.assertNotIn("Studio", "".join(quotes))
+
+        # هر entity باید دقیقاً روی همان زیررشته بنشیند (نه روی برچسب)
+        for entity in decoded:
+            chunk = text[entity["offset"]:entity["offset"] + entity["length"]]
+            if entity["type"] == "bold":
+                self.assertNotIn("فصل", chunk)
+                self.assertNotIn("سال انتشار", chunk)
+                self.assertNotIn("استودیو", chunk)
 
     async def test_non_post_message_goes_to_inbox(self):
         message = FakeMessage(202, TEST_CHAT, text="سلام، این یک متن عمومی است")

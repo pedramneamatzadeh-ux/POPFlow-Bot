@@ -18,7 +18,7 @@ from ..constants import (
     MEDIA_NONE,
     MEDIA_PHOTO,
 )
-from ..utils import json_to_entities
+from ..utils import dicts_to_entities, entities_to_utf16, json_to_entities, py_index_to_utf16
 from .buttons import build_buttons_markup, deserialize_buttons
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,10 @@ async def publish_post(
     markup = build_buttons_markup(buttons, post_id=post_id)
 
     text = post.get("text") or ""
-    entities = json_to_entities(post.get("entities_json"))
+    # entityهای دیتابیس ایندکس پایتون دارند؛ برای ارسال به UTF-16 تبدیل می‌شوند
+    entities = dicts_to_entities(
+        entities_to_utf16(text, json_to_entities(post.get("entities_json")))
+    )
     media_type = post.get("media_type") or MEDIA_COPY
     photo_url = (post.get("photo_url") or "").strip()
     photo_file_id = (post.get("photo_file_id") or "").strip()
@@ -111,7 +114,9 @@ async def publish_post(
                     chat_id=main_chat,
                     photo=photo_file_id,
                     caption=text,
-                    caption_entities=_caption_entities(entities, MAX_CAPTION),
+                    caption_entities=_caption_entities(
+                        entities, py_index_to_utf16(text, MAX_CAPTION)
+                    ),
                     reply_markup=markup,
                 )
                 return PublishResult(
@@ -178,7 +183,9 @@ async def send_post_preview(
         buttons = deserialize_buttons(post.get("buttons_json"))
     markup = build_buttons_markup(buttons, post_id=int(post.get("id") or 0))
     text = post.get("text") or ""
-    entities = json_to_entities(post.get("entities_json"))
+    entities = dicts_to_entities(
+        entities_to_utf16(text, json_to_entities(post.get("entities_json")))
+    )
 
     photo_url = (post.get("photo_url") or "").strip()
     media_type = post.get("media_type") or MEDIA_COPY

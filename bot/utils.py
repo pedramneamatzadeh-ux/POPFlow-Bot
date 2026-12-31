@@ -363,6 +363,77 @@ def entities_dicts(entities: Optional[List[Any]]) -> List[Dict[str, Any]]:
     return result
 
 
+# ---------------------------------------------------------------------------
+#  آفست‌های تلگرام بر حسب «واحد UTF-16» است، نه ایندکس کاراکتری پایتون!
+#  هر ایموجی خارج از BMP (مثل 🏵 یا 📌) در UTF-16 دو واحد است ولی در پایتون یک
+#  کاراکتر؛ اگر تبدیل نکنیم، هر ایموجی قبل از هدف، آفست را یکی به عقب می‌برد و
+#  بولد/نقل‌قول روی جای اشتباه می‌افتد. پس:
+#    ← از تلگرام می‌خوانیم: utf16 → پایتون
+#    → به تلگرام می‌فرستیم: پایتون → utf16
+# ---------------------------------------------------------------------------
+def py_index_to_utf16(text: str, index: int) -> int:
+    """ایندکس کاراکتری پایتون را به آفست UTF-16 تبدیل می‌کند."""
+    index = max(0, min(int(index), len(text)))
+    return len(text[:index].encode("utf-16-le")) // 2
+
+
+def utf16_index_to_py(text: str, offset: int) -> int:
+    """آفست UTF-16 را به ایندکس کاراکتری پایتون تبدیل می‌کند."""
+    offset = int(offset)
+    if offset <= 0:
+        return 0
+    units = 0
+    for index, char in enumerate(text):
+        units += 2 if ord(char) > 0xFFFF else 1
+        if units >= offset:
+            return index + 1
+    return len(text)
+
+
+def entities_to_utf16(
+    text: str,
+    entities: Optional[List[Any]],
+) -> List[Dict[str, Any]]:
+    """entityهای داخلی (ایندکس پایتون) را برای ارسال به تلگرام آماده می‌کند."""
+    result: List[Dict[str, Any]] = []
+    for item in entities or []:
+        data = item if isinstance(item, dict) else entity_to_dict(item)
+        try:
+            offset = int(data.get("offset", 0))
+            length = int(data.get("length", 0))
+        except (TypeError, ValueError):
+            continue
+        start = py_index_to_utf16(text, offset)
+        end = py_index_to_utf16(text, offset + length)
+        new_item = dict(data)
+        new_item["offset"] = start
+        new_item["length"] = max(0, end - start)
+        result.append(new_item)
+    return result
+
+
+def entities_from_utf16(
+    text: str,
+    entities: Optional[List[Any]],
+) -> List[Dict[str, Any]]:
+    """entityهای رسیده از تلگرام را به ایندکس پایتون تبدیل می‌کند."""
+    result: List[Dict[str, Any]] = []
+    for item in entities or []:
+        data = item if isinstance(item, dict) else entity_to_dict(item)
+        try:
+            offset = int(data.get("offset", 0))
+            length = int(data.get("length", 0))
+        except (TypeError, ValueError):
+            continue
+        start = utf16_index_to_py(text, offset)
+        end = utf16_index_to_py(text, offset + length)
+        new_item = dict(data)
+        new_item["offset"] = start
+        new_item["length"] = max(0, end - start)
+        result.append(new_item)
+    return result
+
+
 def merge_entities(
     base: List[Dict[str, Any]],
     added: List[Dict[str, Any]],

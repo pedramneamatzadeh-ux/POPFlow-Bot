@@ -13,10 +13,14 @@ from bot.utils import (  # noqa: E402
     TEHRAN_TZ,
     build_message_link,
     build_post_code,
+    entities_from_utf16,
+    entities_to_utf16,
     fmt_tehran,
     normalize_digits,
     parse_time_input,
     parse_utc_iso,
+    py_index_to_utf16,
+    utf16_index_to_py,
 )
 
 
@@ -96,6 +100,59 @@ class MiscTests(unittest.TestCase):
             build_message_link(-100123, "popanime", 55),
             "https://t.me/popanime/55",
         )
+
+
+class Utf16OffsetTests(unittest.TestCase):
+    """آفست تلگرام UTF-16 است؛ ایموجی‌های خارج از BMP دو واحد حساب می‌شوند."""
+
+    TEXT = "🏵 فصل: 5\n🤝 استودیو سازنده: Connect\n"
+
+    def test_astral_emoji_counts_as_two_units(self):
+        index = self.TEXT.index("5")
+        self.assertEqual(py_index_to_utf16(self.TEXT, index), index + 1)
+
+    def test_round_trip(self):
+        for index in range(len(self.TEXT) + 1):
+            units = py_index_to_utf16(self.TEXT, index)
+            self.assertEqual(utf16_index_to_py(self.TEXT, units), index)
+
+    def test_surrogate_pair_boundary(self):
+        # آفست وسط یک جفت جانشین به ابتدای همان کاراکتر برمی‌گردد
+        emoji = self.TEXT.index("🏵")
+        self.assertEqual(utf16_index_to_py(self.TEXT, emoji + 1), emoji + 1)
+
+    def test_entities_round_trip_keeps_the_same_substring(self):
+        entities = [
+            {"type": "bold", "offset": self.TEXT.index("5"), "length": 1},
+            {
+                "type": "blockquote",
+                "offset": self.TEXT.index("🤝"),
+                "length": len("🤝 استودیو سازنده: Connect"),
+            },
+        ]
+        sent = entities_to_utf16(self.TEXT, entities)
+        back = entities_from_utf16(self.TEXT, sent)
+        for original, decoded in zip(entities, back):
+            chunk = self.TEXT[
+                decoded["offset"]:decoded["offset"] + decoded["length"]
+            ]
+            self.assertEqual(
+                chunk,
+                self.TEXT[original["offset"]:original["offset"] + original["length"]],
+            )
+
+    def test_python_offsets_would_land_on_the_wrong_text(self):
+        """مستندسازی باگ قدیمی: اگر آفست پایتون به‌عنوان UTF-16 برود، جای درست نیست."""
+        start = self.TEXT.index("🤝")
+        length = len("🤝 استودیو سازنده: Connect")
+        wrong_start = utf16_index_to_py(self.TEXT, start)
+        wrong_end = utf16_index_to_py(self.TEXT, start + length)
+        intended = self.TEXT[start:start + length]
+        rendered = self.TEXT[wrong_start:wrong_end]
+        # به اندازهٔ ایموجی‌های قبل جابه‌جا می‌افتد و آخرش می‌بُرد
+        self.assertNotEqual(rendered, intended)
+        self.assertLess(len(rendered), len(intended))
+        self.assertFalse(rendered.endswith("Connect"))
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ from ..utils import (
     build_post_code,
     dicts_to_entities,
     entities_dicts,
+    entities_from_utf16,
+    entities_to_utf16,
     fmt_tehran,
     merge_entities,
     now_tehran,
@@ -55,10 +57,14 @@ def is_test_chat(chat: Any) -> bool:
 
 
 def _message_text_and_entities(message: Any) -> Tuple[str, List[Dict[str, Any]]]:
+    """متن پیام + entityها با ایندکس پایتون (تبدیل از UTF-16 تلگرام)."""
     if getattr(message, "text", None):
-        return message.text, entities_dicts(message.entities)
+        text = message.text
+        return text, entities_from_utf16(text, entities_dicts(message.entities))
     caption = getattr(message, "caption", None) or ""
-    return caption, entities_dicts(getattr(message, "caption_entities", None))
+    return caption, entities_from_utf16(
+        caption, entities_dicts(getattr(message, "caption_entities", None))
+    )
 
 
 def _message_photo(message: Any) -> Tuple[bool, str]:
@@ -147,7 +153,8 @@ async def apply_auto_format(
             chat_id=chat_id,
             message_id=message_id,
             text=final_text,
-            entities=dicts_to_entities(new_entities),
+            # آفست‌های تلگرام UTF-16 است؛ entityهای داخلی ایندکس پایتون دارند
+            entities=dicts_to_entities(entities_to_utf16(final_text, new_entities)),
         )
     except BadRequest as exc:
         if "not modified" in str(exc).lower():
