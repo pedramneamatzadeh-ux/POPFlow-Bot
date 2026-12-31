@@ -56,7 +56,16 @@ def main() -> None:
     logger.info("چنل اصلی: %s", db.channel_target("main"))
     logger.info("اسلات‌های پیش‌فرض: %s", ", ".join(config.DEFAULT_SLOTS))
 
-    application = build_application()
+    try:
+        application = build_application()
+    except Exception as exc:  # noqa: BLE001 — پیام واضح به جای traceback خام
+        logger.exception("ساخت ربات ناموفق بود: %s", exc)
+        logger.error(
+            "ربات بالا نیامد. اگر خطای AttributeError دربارهٔ filters/UpdateType است، "
+            "نسخهٔ python-telegram-bot را چک کنید: pip install -r requirements.txt"
+        )
+        return
+
     logger.info(
         "ربات POPFlow نسخهٔ %s (%s) در حال اجراست...",
         BOT_VERSION,

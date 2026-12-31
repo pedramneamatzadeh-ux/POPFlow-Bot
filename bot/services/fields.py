@@ -49,8 +49,10 @@ FORMAT_RULES: List[Dict[str, Any]] = [
         "action": "quote",
     },
     {
+        # هشدار معمولاً یک خط/یک پاراگراف کوتاه است: تا اولین خط خالی نقل‌قول می‌شود
         "keys": ("هشدار", "هشدارها", "اخطار", "توجه", "warning"),
         "action": "quote",
+        "stop_at_blank": True,
     },
     {
         "keys": ("رده سنی", "ردهی سنی", "رده", "سن", "age rating", "age"),
@@ -115,12 +117,43 @@ BARE_KEYS = {
     "قسمت", "سال", "رده",
 }
 
+# برچسبهای «نقلقول» که بدون دونقطه هم می‌آیند؛ مثل «🧧 خلاصه داستان ( کلیک کنید )»
+_BARE_QUOTE_LABELS = (
+    "خلاصه داستان", "خلاصهی داستان", "خلاصه", "داستان",
+    "هشدارها", "هشدار", "اخطار", "توجه", "warning", "synopsis", "summary",
+)
+
+# سطر هشدار بدون برچسب: «❗| این انیمه حاوی ...» یا «⚠️ ...»
+_WARN_PREFIX_RE = re.compile(r"^[❗❕⚠‼]\uFE0F?\s*[|¦]?\s*")
+_WARN_LABEL = "هشدار"
+
+_LEADING_JUNK_RE = re.compile(r"^[^\w\u0600-\u06FF]+")
+_TRAILING_PAREN_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
+
+
 _LABEL_RE = re.compile(r"^(?P<label>[^:：]{1,48}?)\s*[:：]\s*(?P<value>.*)$")
 _BARE_RE = re.compile(r"^(?P<label>[^\s:：]{2,24})\s+(?P<value>\S.*)$")
 _NUMBER_RE = re.compile(r"\d+(?:[.,٫/]\d+)*")
 
 # نرمال‌سازی برچسب: حذف ایموجی/نمادهای ابتدا و انتها، یکسان‌سازی فاصله‌ها
 _EDGE_JUNK_RE = re.compile(r"^[^\w\u0600-\u06FF]+|[^\w\u0600-\u06FF]+$", re.UNICODE)
+# خطهایی که بلوک نقل‌قول را قطع می‌کنند: امضای کانال، هشتگها، باکس دانلود، خط جداکننده
+_QUOTE_STOP_PREFIXES = ("🌸", "🏷", "📥", "🚩", "📦", "🎞️", "🎞", "🎬")
+_SEPARATOR_CHARS = set("-–—―━─﹘﹣－_ـ")
+
+
+def is_quote_stop(line: str) -> bool:
+    """آیا این خط پایان بلوک نقل‌قول است؟ (امضا/هشتگ/باکس دانلود/جداکننده)"""
+    text = (line or "").strip()
+    if not text:
+        return False
+    if text.startswith(_QUOTE_STOP_PREFIXES):
+        return True
+    if len(text) >= 4 and all(ch in _SEPARATOR_CHARS for ch in text):
+        return True
+    return False
+
+
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
 
@@ -132,12 +165,46 @@ def clean_label(raw: str) -> str:
     return text.strip().lower()
 
 
+def bare_quote_label(line: str) -> Optional[str]:
+    """برچسب نقل‌قولِ بدون دونقطه را تشخیص می‌دهد.
+
+    مثال: «🧧 خلاصه داستان ( کلیک کنید )» ⇒ «خلاصه داستان»
+    بخش پرانتزی انتهایی نادیده گرفته می‌شود چون فقط راهنمای کلیک است.
+    """
+    text = (line or "").strip()
+    text = _LEADING_JUNK_RE.sub("", text)
+    text = _TRAILING_PAREN_RE.sub("", text)
+    text = text.strip().strip(":：").strip()
+    label = clean_label(text)
+    if not label:
+        return None
+    for key in _BARE_QUOTE_LABELS:
+        if label == clean_label(key):
+            return clean_label(key)
+    return None
+
+
+
 def parse_label_line(line: str) -> Optional[Tuple[str, str, int, int]]:
     """سطر را به (برچسب نرمال‌شده، مقدار، آ offset شروع مقدار، offset پایان) می‌شکند.
 
     خروجی None یعنی این سطر یک سطر برچسب‌دار نیست.
     """
     if not line or ":" not in line and "：" not in line:
+        # سطر هشدار بدون برچسب («❗| ...») ⇒ مثل برچسب «هشدار» رفتار کن
+        warn = _WARN_PREFIX_RE.match(line or "")
+        if warn:
+            rest = line[warn.end():]
+            value = rest.strip()
+            if value:
+                start = warn.end() + (len(rest) - len(rest.lstrip()))
+                return _WARN_LABEL, value, start, start + len(value)
+
+        # برچسب نقل‌قول بدون دونقطه («🧧 خلاصه داستان ( کلیک کنید )»)
+        bare_label = bare_quote_label(line)
+        if bare_label is not None:
+            return bare_label, "", 0, 0
+
         # حالت بدون دونقطه: فقط کلیدهای تک‌کلمه‌ای شناخته‌شده
         match = _BARE_RE.match(line)
         if not match:
@@ -274,14 +341,22 @@ def format_post_entities(
 
         if action == "quote":
             # بلوک نقل‌قول: از همین سطر تا قبل از سطر برچسب‌دار بعدی
+            # (برای هشدار: تا اولین خط خالی، تا پاراگراف بعدی قورت داده نشود)
+            stop_at_blank = bool(rule.get("stop_at_blank"))
             last_end = line_end
             next_index = index + 1
             while next_index < len(lines):
                 next_text, _, next_end = lines[next_index]
                 if parse_label_line(next_text) is not None:
                     break
-                if next_text.strip():
-                    last_end = next_end
+                if is_quote_stop(next_text):
+                    break
+                if not next_text.strip():
+                    if stop_at_blank:
+                        break
+                    next_index += 1
+                    continue
+                last_end = next_end
                 next_index += 1
             if last_end > line_start:
                 added.append(

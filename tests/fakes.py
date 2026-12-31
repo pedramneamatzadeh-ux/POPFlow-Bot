@@ -41,10 +41,15 @@ class FakeMessage:
         self.photo = photo or []
         self.from_user = from_user
         self.replies = []
+        self.deleted = False
 
     async def reply_text(self, text=None, reply_markup=None, **kwargs):
         self.replies.append((text, reply_markup))
         return FakeSent(self.message_id)
+
+    async def delete(self):
+        self.deleted = True
+        return True
 
 
 class FakeSent:

@@ -132,6 +132,16 @@ class ViewTests(unittest.TestCase):
         self.assertIn("<b>پاییز</b>", text)
         self.assertIn("نزدیک‌ترین اسلات آزاد", text)
 
+    def test_meta_edit_has_no_summary_button(self):
+        text, markup = views.build_meta_view(SAMPLE_POST, edit_mode=True)
+        callbacks = [
+            b.callback_data for b in _iter_buttons(markup) if b.callback_data
+        ]
+        self.assertFalse([c for c in callbacks if c.endswith(":summary")])
+        self.assertTrue(any(c.endswith(":studio") for c in callbacks))
+        labels = [b.text for b in _iter_buttons(markup)]
+        self.assertNotIn("📝 خلاصه داستان", labels)
+
     def test_schedule_views(self):
         post = dict(SAMPLE_POST)
         for builder in (

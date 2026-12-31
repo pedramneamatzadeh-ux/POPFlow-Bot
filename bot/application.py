@@ -121,7 +121,7 @@ def build_application() -> Application:
     )
     application.add_handler(
         MessageHandler(
-            filters.UpdateType.EDITED_CHANNEL_POSTS & filters.ChatType.CHANNEL,
+            filters.UpdateType.EDITED_CHANNEL_POST & filters.ChatType.CHANNEL,
             handle_channel_edit,
         )
     )

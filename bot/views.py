@@ -73,6 +73,12 @@ META_EDIT_ORDER = (
 # فیلدهایی که در کارت متادیتا بولد نمی‌شوند (درخواست صریح مالک: نام و استودیو)
 META_PLAIN_FIELDS = ("anime_name", "genres", "studio")
 
+# فیلدهایی که دکمهٔ «ویرایش» ندارند — خلاصه داستان از لینک ربات آپلودر می‌آید
+META_NO_EDIT_FIELDS = ("summary",)
+META_EDIT_BUTTON_FIELDS = tuple(
+    key for key in META_EDIT_ORDER if key not in META_NO_EDIT_FIELDS
+)
+
 FILTER_LABELS = {
     "all": "📋 همه",
     "unscheduled": "🆕 بدون زمان",
@@ -443,7 +449,7 @@ def build_meta_view(post: Dict[str, Any], edit_mode: bool = False) -> Tuple[str,
     if edit_mode:
         field_rows: List[List[Any]] = []
         current: List[Any] = []
-        for key in META_EDIT_ORDER:
+        for key in META_EDIT_BUTTON_FIELDS:
             current.append(
                 ib(
                     META_FIELD_LABELS.get(key, key),

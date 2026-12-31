@@ -5,16 +5,16 @@
 """
 
 import re
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ..utils import normalize_digits
-from .fields import _iter_lines, clean_label, parse_label_line
+from .fields import _iter_lines, clean_label, is_quote_stop, parse_label_line
 
 # نگاشت فیلد → کلیدهای برچسب (به ترتیب اولویت؛ «دقیق» مقدم است)
 FIELD_KEYS: Dict[str, Tuple[str, ...]] = {
     "anime_name": (
-        "نام انیمه", "نام رومی", "نام انگلیسی", "نام", "انیمه", "عنوان",
-        "name", "title",
+        "انیمه", "anime", "نام انیمه", "نام رومی", "نام انگلیسی", "نام",
+        "عنوان", "name", "title",
     ),
     "season": ("فصل", "season"),
     "part": ("پارت", "part"),
@@ -47,6 +47,55 @@ EMPTY_METADATA: Dict[str, str] = {
     "release_season": "",
     "studio": "",
 }
+
+# نام فصلها (انگلیسی/فارسی) → معادل فارسی
+_SEASON_WORDS = {
+    "spring": "بهار", "بهار": "بهار",
+    "summer": "تابستان", "تابستان": "تابستان",
+    "autumn": "پاییز", "fall": "پاییز", "پاییز": "پاییز",
+    "winter": "زمستان", "زمستان": "زمستان",
+}
+
+# «( کلیک کنید )» و امثال آن خلاصهٔ واقعی نیستند (خلاصه لینک است)
+_SUMMARY_PLACEHOLDERS = (
+    "کلیک کنید", "کلیک کن", "کلیک", "اینجا", "اینحا", "مشاهده", "لینک",
+    "click", "click here", "here",
+)
+
+
+def _extract_season(value: str) -> str:
+    """نام فصل را از داخل مقدار بیرون می‌کشد (۲۰۲۶ Spring ⇒ بهار)."""
+    normalized = normalize_digits(value or "").lower()
+    for word in sorted(_SEASON_WORDS, key=len, reverse=True):
+        if word in normalized:
+            return _SEASON_WORDS[word]
+    return ""
+
+
+def _clean_genres(value: str) -> str:
+    """«#درام #نظامی» و «اکشن، روان‌شناختی» ⇒ «درام، نظامی» / «اکشن، روان‌شناختی»."""
+    text = (value or "").strip()
+    if not text:
+        return ""
+    # هر # بعد از فاصله (یا ابتدای متن) مرز دو ژانر است
+    text = re.sub(r"(^|\s)#", r"\1,", text)
+    text = text.replace("#", ",")
+    parts: List[str] = []
+    for chunk in re.split(r"[,،、;؛]+", text):
+        chunk = _QUOTES_RE.sub("", chunk.strip()).strip()
+        chunk = _EMOJI_EDGE_RE.sub("", chunk).strip()
+        if chunk and chunk not in parts:
+            parts.append(chunk)
+    return "، ".join(parts)
+
+
+def _is_placeholder_summary(value: str) -> bool:
+    text = re.sub(r"[\(\[][^\)\]]*[\)\]]", "", value or "")
+    text = text.strip().strip(":：").strip()
+    if not text:
+        return True
+    return text.lower() in _SUMMARY_PLACEHOLDERS
+
 
 _PERSIAN_ORDINALS = {
     "اول": "1", "یکم": "1", "دوم": "2", "سوم": "3", "چهارم": "4",
@@ -160,9 +209,14 @@ def extract_metadata(text: str) -> Dict[str, str]:
                 next_text, _, _ = lines[next_index]
                 if parse_label_line(next_text) is not None:
                     break
+                if is_quote_stop(next_text):
+                    break
                 parts.append(next_text)
                 next_index += 1
-            fields["summary"] = ("\n".join(parts).strip(), line_start, line_end)
+            summary_text = "\n".join(parts).strip()
+            if _is_placeholder_summary(summary_text):
+                summary_text = ""
+            fields["summary"] = (summary_text, line_start, line_end)
             index = next_index
             continue
 
@@ -199,9 +253,22 @@ def extract_metadata(text: str) -> Dict[str, str]:
             cleaned = value.strip()
             result[field] = cleaned
         elif field in ("season", "part", "episodes"):
-            result[field] = "" if _is_empty_marker(value) else _extract_number(value)
+            if _is_empty_marker(value):
+                result[field] = ""
+                continue
+            number = _extract_number(value)
+            if number:
+                result[field] = number
+            elif field == "season":
+                # «- سینمایی» / «OVA» / «Special» بدون عدد: متن به‌عنوان فصل
+                text = _clean_value(value).lstrip("-–—").strip()
+                result[field] = "" if text in ("", "-", "—") else text
+            else:
+                result[field] = ""
         elif field == "release_year":
             result[field] = _extract_year(value)
+        elif field == "genres":
+            result[field] = _clean_genres(value)
         elif field == "score":
             normalized = normalize_digits(_clean_value(value))
             result[field] = normalized.replace("٫", ".")
@@ -212,6 +279,21 @@ def extract_metadata(text: str) -> Dict[str, str]:
             result[field] = _clean_value(value)
         else:
             result[field] = _clean_value(value)
+
+    # پارت داخل خط فصل: «🏵 فصل: 1 - پارت 2»
+    if not result.get("part"):
+        raw_season = fields.get("season", ("", 0, 0))[0]
+        if "پارت" in raw_season or "part" in raw_season.lower():
+            tail = re.split(r"پارت|part", raw_season, maxsplit=1, flags=re.I)[-1]
+            result["part"] = _extract_number(tail)
+
+    # اگر «سال انتشار» فصل را هم همراه دارد (۲۰۲۶ Spring) و فیلد جداگانه پر نشده،
+    # فصل را در فیلد «فصل انتشار» بگذار.
+    if not result.get("release_season"):
+        raw_year = fields.get("release_year", ("", 0, 0))[0]
+        season = _extract_season(raw_year)
+        if season:
+            result["release_season"] = season
 
     return result
 

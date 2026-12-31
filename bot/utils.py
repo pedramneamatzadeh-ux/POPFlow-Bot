@@ -58,14 +58,27 @@ def utc_now_iso(now_utc: Optional[datetime] = None) -> str:
 
 
 def parse_utc_iso(value: Optional[str]) -> Optional[datetime]:
+    """رشتهٔ زمان را به datetimeaware UTC تبدیل می‌کند.
+
+    هم قالب ذخیره‌شدهٔ دیتابیس («2026-12-31 20:00:00») و هم ISO با آفست
+    («2026-12-31T20:00:00+00:00» / «...Z») پذیرفته می‌شود.
+    """
     if not value:
         return None
-    text = str(value).replace("T", " ").split(".")[0].strip()
+    text = str(value).strip()
     try:
-        dt = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
-        return None
-    return dt.replace(tzinfo=timezone.utc)
+        try:
+            dt = datetime.strptime(
+                text.replace("T", " ").split(".")[0].strip(),
+                "%Y-%m-%d %H:%M:%S",
+            )
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def tehran_from_utc(value: Optional[str]) -> Optional[datetime]:
@@ -136,9 +149,10 @@ def fmt_tehran(value: Any, with_gregorian: bool = False) -> str:
         return "نامشخص"
 
     jy, jm, jd = _gregorian_to_jalali(local.year, local.month, local.day)
+    # صفرگذاری قبل از فارسیسازی رقمها انجام میشود؛ وگرنه «۰» با «0» ترکیب میشود
     text = (
-        f"{_to_fa_digits(jy)}/{_to_fa_digits(jm):0>2}/{_to_fa_digits(jd):0>2}"
-        f" — {_to_fa_digits(local.hour):0>2}:{_to_fa_digits(local.minute):0>2}"
+        f"{_to_fa_digits(jy)}/{_to_fa_digits(f'{jm:02d}')}/{_to_fa_digits(f'{jd:02d}')}"
+        f" — {_to_fa_digits(f'{local.hour:02d}')}:{_to_fa_digits(f'{local.minute:02d}')}"
     )
     if with_gregorian:
         text += f"  ({local.year}/{local.month:02d}/{local.day:02d})"

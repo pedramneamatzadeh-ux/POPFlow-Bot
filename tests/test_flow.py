@@ -129,6 +129,73 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("پست جدید", pv_messages[0]["text"])
         self.assertIn("نزدیک‌ترین اسلات آزاد", pv_messages[0]["text"])
 
+    async def test_model1_post_with_download_box_is_still_a_post(self):
+        """مدل ۱ (با باکس دانلود) هم پست است و همان تغییرات رویش اعمال میشود."""
+        text = (
+            "⛩ Anime: Tougen Anki\n\n"
+            "📌 نام انگلیسی: Tougen Anki\n"
+            "📌 نام فارسی: توگن آنکی\n"
+            "――――――――――――\n"
+            "🏵 فصل: **1**\n"
+            "✨ تعداد قسمت: **12**\n"
+            "🕯 وضعیت: پایان یافته\n"
+            "🎭 ژانر: #اکشن #فانتزی\n\n"
+            "🟩 اطلاعات تکمیلی 🟩\n"
+            "――――――――――――\n"
+            "⏱️ زمان: هر قسمت **24** دقیقه\n"
+            "👥 رده سنی: **+16**\n"
+            "📍 ساخت: ژاپن\n"
+            "💬 زبان: ژاپنی\n"
+            "⭐️ امتیاز: **8.1**\n"
+            "🍀 سال انتشار: **2024 Spring**\n"
+            "🤝 استودیو سازنده: Studio X\n\n"
+            "🧧 خلاصه داستان ( کلیک کنید )\n\n"
+            "📥 Box Download\n"
+            "––––––––––––––––––\n"
+            "🚩 Ep 01 ~ 12 [ 480p | 720p | 1080p ]\n\n"
+            "🌸 @POPAnimes\n"
+            "🏷 #Tougen_Anki #توگن_آنکی\n"
+        )
+        message = FakeMessage(303, TEST_CHAT, text=text)
+        update = make_update(message=message, chat=TEST_CHAT, user=None)
+        await handle_channel_post(update, self.context)
+
+        post = db.get_post_by_test_message(-100123, 303)
+        self.assertIsNotNone(post, "پست مدل ۱ هم باید پست حساب شود")
+        self.assertEqual(post["anime_name"], "Tougen Anki")
+        self.assertEqual(post["season"], "1")
+        self.assertEqual(post["episodes"], "12")
+        self.assertEqual(post["release_year"], "2024")
+        self.assertEqual(post["release_season"], "بهار")
+        # خلاصه/امضا/باکس دانلود در متادیتا قورت داده نشوند
+        self.assertEqual(post["summary"], "")
+        self.assertNotIn("Box Download", post["summary"])
+
+        edits = self.bot.calls_of("edit_message_text")
+        post_edits = [e for e in edits if e.get("message_id") == 303]
+        self.assertEqual(len(post_edits), 1)
+        new_entities = post_edits[0]["entities"]
+        bold = [
+            e for e in new_entities if getattr(e, "type", "") == "bold"
+        ]
+        self.assertTrue(bold, "مقادیر باید بولد شوند")
+        quotes = [
+            text[e.offset:e.offset + e.length]
+            for e in new_entities
+            if getattr(e, "type", "") == "blockquote"
+        ]
+        self.assertEqual(len(quotes), 1)
+        self.assertTrue(quotes[0].startswith("🧧 خلاصه داستان"))
+        # خطوط باکس دانلود نباید بولد/نقلقول شوند
+        for chunk in ("📥 Box Download", "🚩 Ep 01 ~ 12"):
+            self.assertFalse(any(chunk in q for q in quotes))
+        self.assertFalse(
+            any(
+                "Box Download" in text[e.offset:e.offset + e.length]
+                for e in new_entities
+            )
+        )
+
     async def test_non_post_message_goes_to_inbox(self):
         message = FakeMessage(202, TEST_CHAT, text="سلام، این یک متن عمومی است")
         update = make_update(message=message, chat=TEST_CHAT, user=None)
@@ -356,6 +423,43 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         update.edited_channel_post = edited
         await handle_channel_edit(update, self.context)
         self.assertEqual(db.get_post(post_id)["score"], "9.9")
+
+    async def test_cancel_flow_returns_to_panel(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            anime_name="Psycho-Pass", created_by=5240053330,
+        )
+        # پنل متادیتا باز است و ادمین وارد ویرایش یک فیلد شده
+        query = FakeQuery(f"px:{post_id}", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        panel_id = self.context.user_data.get("pv_panel_msg")
+        self.assertTrue(panel_id)
+
+        query = FakeQuery(f"pxe:{post_id}:studio", FakeMessage(901, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        self.assertEqual(self.context.user_data["flow"]["kind"], "meta_edit")
+
+        # انصراف: فلو پاک شود، پیام راهنما حذف شود و پنل به کارت متادیتا برگردد
+        prompt = FakeMessage(901, PV_CHAT)
+        cancel = FakeQuery("flow:cancel", prompt)
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=cancel), self.context)
+
+        self.assertNotIn("flow", self.context.user_data)
+        self.assertTrue(prompt.deleted)
+        edits = [
+            call for call in self.bot.calls_of("edit_message_text")
+            if call.get("message_id") == panel_id
+        ]
+        self.assertTrue(edits)
+        self.assertIn("متادیتا", edits[-1]["text"])
+
+    async def test_cancel_flow_without_post(self):
+        self.context.user_data["flow"] = {"kind": "manual_post"}
+        prompt = FakeMessage(902, PV_CHAT)
+        cancel = FakeQuery("flow:cancel", prompt)
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=cancel), self.context)
+        self.assertNotIn("flow", self.context.user_data)
+        self.assertTrue(prompt.deleted)
 
     async def test_stray_text_shows_main_menu(self):
         message = FakeMessage(901, PV_CHAT, text="سلام، یه متن بی‌ربط")
