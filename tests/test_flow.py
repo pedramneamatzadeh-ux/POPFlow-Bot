@@ -1,0 +1,322 @@
+"""تست یکپارچهٔ جریان پست: چنل تست → پی‌وی → زمان‌بندی → تأیید."""
+
+import os
+import sys
+import tempfile
+import unittest
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+sys.path.insert(0, os.path.join(_ROOT, "tests"))
+
+from bot.config import config  # noqa: E402
+from bot.constants import (  # noqa: E402
+    STATUS_CONFIRMED,
+    STATUS_TENTATIVE,
+)
+from bot.database import db  # noqa: E402
+from bot.handlers.inputs import handle_text_input  # noqa: E402
+from bot.handlers.posts import dispatch_callback  # noqa: E402
+from bot.services.post_flow import handle_channel_post  # noqa: E402
+from fakes import (  # noqa: E402
+    FakeBot,
+    FakeChat,
+    FakeContext,
+    FakeMessage,
+    FakeQuery,
+    FakeUser,
+    make_update,
+)
+
+POST_TEXT = """🎬 Psycho-Pass
+📺 فصل: 2
+🎞 پارت: 1
+🔢 تعداد قسمت: 22
+⭐ امتیاز: 8.6
+🔞 رده سنی: +16
+📅 سال انتشار: 2012
+📝 خلاصه داستان:
+در آینده‌ای نزدیک جامعه توسط سیستم Sibyl کنترل می‌شود.
+"""
+
+OWNER = FakeUser(5240053330, "Owner", "owner")
+TEST_CHAT = FakeChat(-100123, "channel", title="Test", username="")
+PV_CHAT = FakeChat(5240053330, "private")
+
+
+class FlowTestCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._orig_path = db.path
+        self._orig_owner = config.OWNER_ID
+        self._orig_admins = list(config.ADMIN_IDS)
+        self._orig_test = config.TEST_CHANNEL
+        self._orig_main = config.MAIN_CHANNEL
+        self._orig_photo = config.PHOTO_CHANNEL
+        self._orig_slots = list(config.DEFAULT_SLOTS)
+        self._orig_auto_assign = config.AUTO_ASSIGN_SLOT
+        self._orig_auto_format = config.AUTO_FORMAT
+
+        config.OWNER_ID = 5240053330
+        config.ADMIN_IDS = []
+        config.TEST_CHANNEL = None
+        config.MAIN_CHANNEL = None
+        config.PHOTO_CHANNEL = None
+        config.AUTO_ASSIGN_SLOT = True
+        config.AUTO_FORMAT = True
+
+        db.path = os.path.join(self._tmp.name, "popflow.db")
+        db.init()
+        db.set_channel("test", -100123, title="Test", username="")
+        db.set_channel("main", -100999, title="Main", username="popanime")
+
+        self.bot = FakeBot()
+        self.context = FakeContext(self.bot)
+
+    def tearDown(self) -> None:
+        db.path = self._orig_path
+        config.OWNER_ID = self._orig_owner
+        config.ADMIN_IDS = self._orig_admins
+        config.TEST_CHANNEL = self._orig_test
+        config.MAIN_CHANNEL = self._orig_main
+        config.PHOTO_CHANNEL = self._orig_photo
+        config.DEFAULT_SLOTS = self._orig_slots
+        config.AUTO_ASSIGN_SLOT = self._orig_auto_assign
+        config.AUTO_FORMAT = self._orig_auto_format
+        self._tmp.cleanup()
+
+    # ------------------------------------------------------------------
+    async def test_new_post_creates_record_formats_and_notifies(self):
+        message = FakeMessage(101, TEST_CHAT, text=POST_TEXT)
+        update = make_update(message=message, chat=TEST_CHAT, user=None)
+        await handle_channel_post(update, self.context)
+
+        post = db.get_post_by_test_message(-100123, 101)
+        self.assertIsNotNone(post)
+        self.assertEqual(post["anime_name"], "Psycho-Pass")
+        self.assertEqual(post["season"], "2")
+        self.assertEqual(post["score"], "8.6")
+
+        # ویرایش خودکار روی پیام چنل تست
+        edits = self.bot.calls_of("edit_message_text")
+        post_edits = [e for e in edits if e.get("message_id") == 101]
+        self.assertEqual(len(post_edits), 1)
+        self.assertTrue(post_edits[0].get("entities"))
+
+        # نقطهٔ بعد از پست + ویرایش آن به شناسه
+        dot_calls = [
+            call for call in self.bot.calls_of("send_message")
+            if call.get("chat_id") == -100123 and call.get("text") == "•"
+        ]
+        self.assertEqual(len(dot_calls), 1)
+
+        # زمان موقت خودکار + شناسه
+        post = db.get_post(post["id"])
+        self.assertEqual(post["status"], STATUS_TENTATIVE)
+        self.assertTrue(post["code"].startswith("#P"))
+        self.assertTrue(post["tentative_at"])
+
+        dot_edit = [
+            e for e in edits if e.get("message_id") == post["dot_msg_id"]
+        ]
+        self.assertEqual(len(dot_edit), 1)
+        self.assertEqual(dot_edit[0]["text"], post["code"])
+
+        # اطلاع‌رسانی در پی‌وی مالک
+        pv_messages = [
+            call for call in self.bot.calls_of("send_message")
+            if call.get("chat_id") == 5240053330
+        ]
+        self.assertGreaterEqual(len(pv_messages), 1)
+        self.assertIn("پست جدید", pv_messages[0]["text"])
+
+    async def test_non_post_message_goes_to_inbox(self):
+        message = FakeMessage(202, TEST_CHAT, text="سلام، این یک متن عمومی است")
+        update = make_update(message=message, chat=TEST_CHAT, user=None)
+        await handle_channel_post(update, self.context)
+
+        self.assertIsNone(db.get_post_by_test_message(-100123, 202))
+        self.assertIsNotNone(db.get_inbox(-100123, 202))
+        pv_messages = [
+            call for call in self.bot.calls_of("send_message")
+            if call.get("chat_id") == 5240053330
+        ]
+        self.assertTrue(pv_messages)
+        markup = pv_messages[0].get("reply_markup")
+        labels = [
+            b.callback_data
+            for row in markup.inline_keyboard
+            for b in row
+            if b.callback_data
+        ]
+        self.assertIn("np_reg:-100123:202", labels)
+
+    async def test_bot_own_messages_ignored(self):
+        db.remember_bot_message(-100123, 303, "dot")
+        message = FakeMessage(303, TEST_CHAT, text=POST_TEXT)
+        update = make_update(message=message, chat=TEST_CHAT, user=None)
+        await handle_channel_post(update, self.context)
+        self.assertIsNone(db.get_post_by_test_message(-100123, 303))
+
+    async def test_register_non_post_from_inbox(self):
+        db.save_inbox(-100123, 404, POST_TEXT, "[]")
+        query = FakeQuery("np_reg:-100123:404", FakeMessage(900, PV_CHAT))
+        update = make_update(chat=PV_CHAT, user=OWNER, query=query)
+        await dispatch_callback(update, self.context)
+
+        post = db.get_post_by_test_message(-100123, 404)
+        self.assertIsNotNone(post)
+        self.assertEqual(post["anime_name"], "Psycho-Pass")
+        self.assertTrue(db.get_inbox(-100123, 404)["handled"])
+
+    # ------------------------------------------------------------------
+    async def test_schedule_flow_tentative_then_confirm(self):
+        post_id = db.create_post(
+            test_chat_id=-100123,
+            test_msg_id=101,
+            text=POST_TEXT,
+            anime_name="Psycho-Pass",
+            created_by=5240053330,
+        )
+
+        # ماه → روز → ساعت → دقیقه
+        for data in (
+            f"ps:{post_id}",
+            f"pm:{post_id}:2027:1",
+            f"pdy:{post_id}:2027:1:5",
+            f"phr:{post_id}:2027:1:5:11",
+            f"pmn:{post_id}:2027:1:5:11:0",
+        ):
+            query = FakeQuery(data, FakeMessage(900, PV_CHAT))
+            update = make_update(chat=PV_CHAT, user=OWNER, query=query)
+            await dispatch_callback(update, self.context)
+
+        post = db.get_post(post_id)
+        self.assertEqual(post["status"], STATUS_TENTATIVE)
+        self.assertEqual(post["slot_date"], "2027-01-05")
+        self.assertEqual(post["slot_time"], "11:00")
+        self.assertEqual(post["code"], "#P20270105_11")
+
+        # تأیید نهایی
+        query = FakeQuery(f"pcf:{post_id}", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        query = FakeQuery(f"pcfy:{post_id}", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        self.assertEqual(db.get_post(post_id)["status"], STATUS_CONFIRMED)
+
+    async def test_past_schedule_is_rejected(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+        query = FakeQuery(
+            f"pmn:{post_id}:2020:1:1:11:0", FakeMessage(900, PV_CHAT)
+        )
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        post = db.get_post(post_id)
+        self.assertEqual(post["status"], "new")
+        self.assertEqual(post["code"], "")
+        self.assertTrue(query.answers and query.answers[-1][1])  # alert
+
+    async def test_custom_minute_flow(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+        query = FakeQuery(
+            f"pcu:{post_id}:2027:1:5:11", FakeMessage(900, PV_CHAT)
+        )
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        self.assertEqual(self.context.user_data["flow"]["kind"], "minute")
+
+        message = FakeMessage(901, PV_CHAT, text="30")
+        update = make_update(message=message, chat=PV_CHAT, user=OWNER)
+        await handle_text_input(update, self.context)
+
+        post = db.get_post(post_id)
+        self.assertEqual(post["slot_time"], "11:30")
+        self.assertEqual(post["code"], "#P20270105_1130")
+        self.assertNotIn("flow", self.context.user_data)
+
+    # ------------------------------------------------------------------
+    async def test_button_flow(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+
+        # افزودن دکمهٔ لینک‌دار
+        query = FakeQuery(f"pbt:{post_id}:url", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        self.assertEqual(self.context.user_data["flow"]["kind"], "btn_text")
+
+        message = FakeMessage(901, PV_CHAT, text="مشاهده")
+        await handle_text_input(make_update(message=message, chat=PV_CHAT, user=OWNER), self.context)
+        self.assertEqual(self.context.user_data["flow"]["kind"], "btn_value")
+
+        message = FakeMessage(902, PV_CHAT, text="https://t.me/popanime/123")
+        await handle_text_input(make_update(message=message, chat=PV_CHAT, user=OWNER), self.context)
+
+        from bot.services.buttons import deserialize_buttons
+
+        buttons = deserialize_buttons(db.get_post(post_id)["buttons_json"])
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(buttons[0]["text"], "مشاهده")
+        self.assertEqual(buttons[0]["url"], "https://t.me/popanime/123")
+        self.assertNotIn("flow", self.context.user_data)
+
+    async def test_image_link_flow(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+        query = FakeQuery(f"pia:{post_id}", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        self.assertEqual(self.context.user_data["flow"]["kind"], "image_link")
+
+        message = FakeMessage(901, PV_CHAT, text="https://t.me/popphotos/55")
+        await handle_text_input(make_update(message=message, chat=PV_CHAT, user=OWNER), self.context)
+        post = db.get_post(post_id)
+        self.assertEqual(post["photo_url"], "https://t.me/popphotos/55")
+        self.assertEqual(post["media_type"], "link")
+
+    async def test_metadata_approve_flow(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            anime_name="Psycho-Pass", season="2", score="8.6",
+            age_rating="+16", release_year="2012", studio="Production I.G",
+            created_by=5240053330,
+        )
+        query = FakeQuery(f"pxa:{post_id}", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+
+        post = db.get_post(post_id)
+        self.assertEqual(post["meta_status"], "approved")
+        meta = db.get_meta("Psycho-Pass", "2", "")
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta["score"], "8.6")
+        self.assertEqual(meta["studio"], "Production I.G")
+
+    async def test_manual_post_flow(self):
+        query = FakeQuery("padd", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        self.assertEqual(self.context.user_data["flow"]["kind"], "manual_post")
+
+        message = FakeMessage(901, PV_CHAT, text=POST_TEXT)
+        await handle_text_input(make_update(message=message, chat=PV_CHAT, user=OWNER), self.context)
+        posts = db.list_posts("all", 0, 5)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["anime_name"], "Psycho-Pass")
+
+    async def test_non_admin_cannot_use_callbacks(self):
+        stranger = FakeUser(12345, "Stranger")
+        query = FakeQuery("pl:all:0", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=stranger, query=query), self.context)
+        self.assertTrue(query.answers)
+        self.assertTrue(query.answers[-1][1])  # alert shown
+        self.assertFalse(query.edits)
+
+
+if __name__ == "__main__":
+    unittest.main()

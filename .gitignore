@@ -1,0 +1,20 @@
+# پایتون
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# کانفیگ و داده‌های محلی
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+data/
+backups/
+
+# ابزارها
+.pytest_cache/
+.mypy_cache/
+.DS_Store

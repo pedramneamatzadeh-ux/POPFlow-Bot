@@ -1,0 +1,183 @@
+# 📋 لیست تغییرات و تصمیمات پروژه POPFlow-Bot
+
+> مرجع زندهٔ پروژه؛ پس از هر تغییر به‌روزرسانی می‌شود.
+> آخرین به‌روزرسانی: ۲۰۲۶-۱۲-۳۱ (**v1.0.0** — پیاده‌سازی اولیهٔ کامل)
+
+---
+
+## 🗂️ خلاصه وضعیت
+
+| وضعیت | موارد |
+|---|---|
+| 🔴 در حال بررسی | — |
+| 🟡 در انتظار تصمیم / جزئیات | ۱) ساختار پست چنل تست (فایل `.MD` مدل ۲) هنوز دریافت نشده — برچسب‌های `bot/services/fields.py` و `post_parse.py` بر اساس الگوی توصیف‌شده حدس زده شده‌اند؛ ۲) آیدی عددی چنل تست/اصلی/عکس در `.env` خالی است و باید پر شود |
+| ⚪ در صف اجرا | ۱) تست دستی روی تلگرام واقعی (چنل تست + چنل اصلی + ربات آپلودر)؛ ۲) هماهنگ‌سازی endpointهای API با Uploader-Bot-V2 (نام/شکل فیلدها) |
+| 🟢 انجام شده | **v1.0.0:** کل اسکلت پروژه + ۸۸ تست سبز |
+
+---
+
+## 🟡 در انتظار تصمیم / جزئیات
+
+1. **ساختار پست چنل تست (مدل ۲)** — فایل `.MD` وعده‌داده‌شده در ورک‌اسپیس نبود.
+   در نبود آن، برچسب‌های قابل‌تشخیص فعلاً این‌ها هستند:
+   - عنوان: `🎬 نام انیمه` (یا اولین خط اگر برچسب داشته باشد)
+   - `📺 فصل`، `🎞 پارت`، `🔢 تعداد قسمت / قسمت`، `⏱ مدت زمان / زمان`
+   - `⭐ امتیاز`، `🏷 ژانر`، `🔞 رده سنی`، `📅 سال انتشار`، `🌸 فصل انتشار`، `🏢 استودیو`
+   - `📝 خلاصه داستان / خلاصه / داستان`، `⚠ هشدار / اخطار / توجه`
+   اگر چیدمان واقعی فرق دارد، فقط `fields.py` (`FORMAT_RULES` + `LABEL_PATTERNS`) و
+   `post_parse.py` (`FIELD_ALIASES`) باید اصلاح شوند — بقیهٔ سیستم دست‌نخورده می‌ماند.
+2. **آیدی چنل‌ها** — `TEST_CHANNEL_ID`، `MAIN_CHANNEL_ID`، `PHOTO_CHANNEL_ID` در
+   `.env.example` خالی‌اند؛ بعد از اولین اجرا از پنل تنظیمات هم قابل ثبتند.
+3. **آیدی ادمین‌ها** — `ADMIN_IDS` خالی است؛ فقط مالک `5240053330` دسترسی دارد
+   تا ادمین‌ها از پنل تنظیمات اضافه شوند.
+
+---
+
+## 🟢 انجام شده (v1.0.0)
+
+### الف) هسته و معماری
+- `main.py` — preflight (`config.validate()` + `db.init()` + چک چنل‌ها) و
+  `run_polling(drop_pending_updates=True)`؛ لاگ‌های httpx/httpcore در WARNING تا توکن
+  در لاگ نیفتد.
+- `bot/application.py` — ساخت Application، ثبت هندلرها (منو، فیلترها، چنل تست،
+  کالبک‌ها، ورودی متن)، تسک اسکژولر در `post_init/post_shutdown`، هندلر خطا که به
+  مالک خبر می‌دهد.
+- `bot/config.py` — `.env` + `Config` + اعتبارسنجی؛ پارس کانال (`@username` یا
+  `-100…`)، پارس اسلات، پارس bool.
+- `bot/constants.py` — `BOT_VERSION="1.0.0"`، پیام‌ها، سقف‌ها (متن ۴۰۹۶، کپشن ۱۰۲۴،
+  ۱۲ دکمه، ۴ در هر ردیف)، انواع دکمه و رنگ، حالت‌های مدیا، وضعیت‌ها.
+- `bot/utils.py` — `normalize_digits` (اعداد فارسی/عربی)، `fmt_tehran` (جلالی +
+  ساعت تهران)، `tehran_from_utc/tehran_to_utc_iso`، `build_message_link`
+  (`t.me/c/…` برای سوپرگروه/چنل)، `safe_edit_or_send` (خطای "not modified" = موفق)،
+  `entities_json/json_to_entities/merge_entities/dicts_to_entities`، `parse_time_input`،
+  `build_post_code` (`#P<YYYYMMDD>_<HH>` و `_HHMM` وقتی دقیقه ≠ ۰)، `now_tehran`،
+  `normalize_photo_url`، `extract_forward_post_link`، `resolve_chat_target`،
+  `extract_forwarded_message_target`، `parse_telegram_message_link`، مدیریت پیام‌های پنل.
+- `bot/decorators.py` — `owner_only` و `admin_only` (فقط مالک/ادمین؛ به بقیه
+  پاسخ نمی‌دهند).
+- `bot/keyboards.py` — `ib()` با رنگ خودکار (success/danger/primary)، ردیف‌های منو
+  و فیلترها، دکمهٔ `flow:cancel`.
+
+### ب) دیتابیس (SQLite، فایل `popflow.db`)
+- `bot/database/core.py` — Connection (WAL، `foreign_keys`) + اسکیما + `Database`.
+- جدول‌ها: `settings` (JSON هر کلید)، `admins`، `channels(role,chat_id,title,username)`،
+  `posts`، `anime_meta` (`UNIQUE(anime_name,season,part)`)، `bot_messages`، `inbox`،
+  `api_tokens`.
+- `settings.py` — `_import_env_settings` فقط کلیدهای غایب را seed می‌کند (پنل بعد
+  از اولین اجرا مرجع است)؛ `_apply_settings_to_config` مقادیر را sanitise می‌کند.
+- `posts.py` — چرخهٔ وضعیت `new→tentative→confirmed→publishing→published|failed`
+  و `cancelled`؛ `set_tentative` (هرگز منتشر نمی‌کند؛ روی پست `confirmed` وضعیت را به
+  `tentative` برمی‌گرداند)، `clear_tentative`، `confirm_post`، `cancel_post`،
+  `claim_post_for_publish`، `mark_published`، `mark_failed`، `retry_post`،
+  `list_due_posts`، `occupied_slot_times`، `list_by_date/list_date_range`،
+  `post_code_exists` (غیر از خود پست)، فیلترهای `all|unscheduled|tentative|confirmed|published|failed|cancelled|active`.
+- `meta.py` — `upsert_meta` فقط کلیدهای داده‌شده را به‌روز می‌کند (تغییر جزئی،
+  `genres` و بقیه حفظ می‌شوند)؛ `bot_messages` برای نادیده‌گرفتن پیام‌های خود ربات.
+- `messages.py` — `inbox` برای پیام‌های غیرانیمهٔ چنل تست + `handled`.
+
+### ج) خدمات (services)
+- `fields.py` — قالب‌بندی خودکار پست:
+  - بولدِ **مقدارِ بعد از برچسب** برای `رده سنی / امتیاز / سال انتشار`
+  - بولدِ **اعداد** در `فصل / پارت / تعداد قسمت / مدت زمان`
+  - **نقل‌قول** برای `خلاصه داستان/خلاصه/داستان` و `هشدار/اخطار/توجه`
+  - `format_post_entities` فقط entity اضافه می‌کند (متن دست نمی‌خورد، idempotent)،
+    به‌علاوهٔ `needs_formatting` و `preview_formatted_text`.
+- `post_parse.py` — استخراج متادیتا از **متن خود پست**: `anime_name, season, part,
+  episodes, summary, score, genres, age_rating, release_year, release_season, studio`؛
+  اعداد فارسی → انگلیسی (`۸.۶` → `8.6`)؛ ردهٔ سنی با نماد (`+16`، `PG-13`) حفظ می‌شود؛
+  عنوان فقط وقتی fallback می‌شود که متن واقعاً برچسب پست داشته باشد (`found_label`) تا
+  متن معمولی اشتباهاً پست تشخیص داده نشود. `has_any_metadata`, `looks_like_post`,
+  `FIELD_KEYS`.
+- `buttons.py` — `normalize_buttons` (حداکثر ۱۲، حداکثر ۴ در هر ردیف، شماره‌گذاری
+  دوباره)، `build_buttons_markup` (callback `pop:<post_id>:<idx>`)، `move_button`
+  (بالا/پایین/چپ/راست/ردیف جدید)، `serialize/deserialize`، برچسب‌ها و آیکن‌ها.
+- `slots.py` — `parse_slot`، `find_free_slot(slots, now_local, occupied_fn,
+  lookahead_days=7, min_lead_minutes=5)` (از اسلات‌های گذشته و اشغال‌شده رد می‌شود و
+  در صورت لزوم به فردا می‌رود)، `validate_future_schedule`.
+- `publisher.py` — `publish_post` با `copy_message` از چنل تست + `edit_message_reply_markup`
+  برای دکمه‌ها؛ fallbackها: عکس → پیش‌نمایش لینک → متن ساده؛ `PublishResult(ok, message_id,
+  error, mode_used)`؛ `send_post_preview` برای پیش‌نمایش در پی‌وی.
+- `notify.py` — `notify_admins` (به همهٔ مالک/ادمین‌ها) و `notify_owner`.
+- `scheduler.py` — `process_due_posts(bot, now_utc=None)` فقط پست‌های `confirmed` را
+  با `claim_post_for_publish` برمی‌دارد (بدون ارسال تکراری) و منتشر می‌کند؛ در خطا
+  `failed` می‌گذارد و به ادمین‌ها خبر می‌دهد؛ `scheduler_loop` هر ۱۵ ثانیه.
+- `channel_panel.py` — پنل پین‌شدهٔ چنل تست: نمای هفتگی (`build_week_view`) و نمای روز
+  (`build_day_view`) با دکمهٔ لینک به همان پست در چنل تست؛ `send_or_update_panel`
+  (ساخت/ویرایش/پین)، `refresh_panel`، `schedule_refresh` (ضربان + همگام‌سازی)،
+  `handle_panel_callback` (`cp:w`, `cp:d:<ISO>`, `cp:r`, `cp:p`) فقط برای ادمین‌ها.
+- `api_tokens.py` — `create_token` (PBKDF2، خام فقط یک‌بار)، `verify_token`،
+  `list_tokens`, `revoke_token`.
+- `pv.py` — `render_panel` (ارسال یا ویرایش همان پیام پنل)، `close_panel` (پیام
+  بسته‌شدن)، `get_flow/clear_flow` (وضعیت گفت‌وگوی چندمرحله‌ای).
+- `post_flow.py` — `is_test_chat`، `create_post_from_message`، `apply_auto_format`
+  (ویرایش همان پیام چنل تست با entityهای اضافه‌شده)، `send_dot_message`، `update_dot_code`
+  (ویرایش «•» به `#P…`)، `set_tentative_time`، `find_auto_slot`، `notify_new_post`،
+  `handle_channel_post` (پیام جدید)، `handle_channel_edit` (ویرایش پیام؛ اگر
+  `meta_status` پست `new` باشد متادیتا را دوباره استخراج می‌کند تا ویرایش دستی
+  ادمین بازنویسی نشود).
+
+### د) هندلرها
+- `base.py` — `/start` و منوی اصلی؛ `📂 مدیریت پستها`؛ `📋 پنل چنل تست`؛
+  `➕ ثبت دستی پست`؛ `💾 بکاپ` (زیپ دیتابیس، بدون `.env`)؛ `handle_unknown_text`؛
+  `start_manual_post`.
+- `posts.py` — `dispatch_callback` برای همهٔ کالبک‌ها:
+  - فهرست/فیلتر/صفحه: `pl:<filter>:<page>`, `pmain`, `padd`
+  - جزئیات: `pd:<id>`
+  - زمان‌بندی: `ps/pm/pdy/phr/pmn/pcu:<id>[:y:m:d:h[:min]]` (و `pcf/pcfy/pcfn` تأیید
+    نهایی، `pcx/pcxy/pcxn` لغو)
+  - دکمه‌ها: `pb/pbi/pbe/pbv/pbs/pbm/pbd/pbt:<id>[:idx][:dir|style|type]`
+  - عکس/لینک: `pi/pim/pia:<id>`
+  - متادیتا: `px/pxf/pxe/pxa/pxr:<id>`
+  - حذف: `pdel/pdely/pdeln:<id>`، ثبت پیام غیرانیمه: `np_reg:<chat>:<msg>`،
+    لینک دکمهٔ پست: `pop:<post_id>:<idx>`
+  - تفویض به `settings.settings_callback` (`st:*`) و
+    `channel_panel.handle_panel_callback` (`cp:*`).
+- `inputs.py` — `handle_text_input` برای flowهای `minute`، `btn_text`، `btn_value`،
+  `image_link`، `meta_edit`، `manual_post` و `st_admin/st_channel/st_slots`.
+- `settings.py` — پنل تنظیمات مالک: `st:panel|admins|adm_add|adm_del:<id>|channels|
+  ch_set:<role>|ch_del:<role>|slots|slots_edit|toggles|tg:<key>|api|api_token|backup|close`؛
+  `_precheck_chat` (`get_chat` + `get_chat_member` ادمین/سازنده)؛ `_send_backup`.
+- `channel.py` — اتصال نازک به `post_flow.handle_channel_post/handle_channel_edit`.
+
+### ه) API فقط‌خواندنی
+- `bot/api/store.py` — `Storage` با `mode=ro` و `PRAGMA query_only=1`؛
+  `meta_by_key`, `meta_list`, `meta_count`, `post_by_code`, `post_list`, `post_count`,
+  `verify_token`؛ فیلدهای عمومی `POST_PUBLIC_FIELDS` (بدون متن پست) و `META_FIELDS`.
+- `bot/api/server.py` — `load_settings` از `POPFLOW_API_DB/HOST/PORT/MAX_LIMIT/RATE_LIMIT`؛
+  `ApiHandler` فقط `GET/HEAD` (بقیه 405)، `/healthz` بدون احراز هویت، Bearer یا
+  X-API-Key، `/v1/meta`، `/v1/meta/list`، `/v1/posts`، `/v1/posts/<code>`؛
+  `RateLimiter`، `Cache-Control: no-store`؛ `build_server`.
+- `bot/api/cli.py` — `token-create`, `token-list`, `token-revoke`, `serve`.
+
+### و) تست‌ها (۸۸ تست، همه سبز)
+`tests/fakes.py` (فِیک‌های تلگرام: FakeUser/FakeChat/FakeMessage/FakeBot/FakeQuery/
+FakeContext/make_update) +
+`test_fields` (۱۴) · `test_parse` (۹) · `test_buttons` (۱۰) · `test_db` (۱۴) ·
+`test_views` (۹) · `test_slots` (۶) · `test_flow` (۱۲) · `test_scheduler` (۴) ·
+`test_api` (۱۰). اجرا: `python3 tests/run_all.py`.
+
+---
+
+## 🔵 محدودیت‌ها / نکات فنی
+
+1. **متن پست در دیتابیس snapshot است ولی انتشار از چنل تست کپی می‌شود** — عمدی؛ تا آخرین
+   نسخهٔ پست منتشر شود (طبق درخواست). اگر پست در چنل تست حذف شده باشد، fallback به
+   snapshot اعمال می‌شود.
+2. **پست باید در چنل تست باقی بماند** — چون انتشار از خودِ پیام چنل تست کپی می‌شود؛
+   اگر پست چنل تست حذف شود، انتشار با متن/عکسِ ذخیره‌شده (snapshot) fallback می‌کند.
+3. **شناسهٔ `#P…` فقط بعد از زمان‌بندی ساخته می‌شود** (ساعت از اسلات می‌آید)؛ تا آن
+   لحظه «•» ساده می‌ماند.
+4. **اگر ادمین زمان پست تأییدشده را عوض کند، تأیید نهایی باطل می‌شود** و باید دوباره
+   تأیید کند — عمدی، برای جلوگیری از انتشار تصادفی.
+5. API فقط خواندنی است؛ هیچ endpoint نوشتنی وجود ندارد و دیتابیس آپلودر دست‌نخورده
+   می‌ماند (جهت معکوس POPIC).
+6. `.venv` در گیت نیست؛ تست‌ها و اجرا با `.venv/bin/python`.
+
+---
+
+## ⚪ در صف اجرا
+
+- تست دستی کامل روی تلگرام واقعی با چنل‌های واقعی (جریان «پست → «•» → پی‌وی →
+  دکمه → تأیید → انتشار»، پنل پین‌شده، ویرایش پیام چنل تست، پیام غیرانیمه).
+- تطبیق نهایی endpointهای `/v1/*` با چیزی که Uploader-Bot-V2 می‌خواند (نام فیلدها و
+  شکل پاسخ) — کد سمت POPFlow آماده است، فقط قرارداد باید چسبانده شود.
