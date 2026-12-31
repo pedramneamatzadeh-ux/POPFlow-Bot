@@ -65,7 +65,14 @@ FORMAT_RULES: List[Dict[str, Any]] = [
         "action": "bold_value",
     },
     {
-        "keys": ("فصل انتشار", "فصل پخش", "فصل", "season"),
+        # فصل انتشار (بهار/تابستان/پاییز/زمستان) همیشه کنار سال انتشار می‌آید؛
+        # مقدار آن هم مثل سال بولد می‌شود.
+        "keys": ("فصل انتشار", "فصل پخش", "release season", "فصل اکران"),
+        "action": "bold_value",
+    },
+    {
+        # شمارهٔ فصل انیمه (فصل ۱، فصل ۲) — فقط عدد بولد می‌شود.
+        "keys": ("فصل", "season"),
         "action": "bold_numbers",
     },
     {
@@ -86,6 +93,23 @@ FORMAT_RULES: List[Dict[str, Any]] = [
 ]
 
 # کلیدهای تک‌کلمه‌ای که «بدون دونقطه» هم پذیرفته می‌شوند (مثلاً «فصل 2»)
+# برچسب‌هایی که مقدارشان هرگز بولد نمی‌شود — حتی اگر روزی قاعده‌ای به آنها بخورد.
+# (درخواست صریح مالک: نام انیمه و استودیو بولد نشوند)
+NO_BOLD_KEYS = (
+    "نام انیمه", "نام", "انیمه", "عنوان", "name", "title",
+    "استودیو", "سازنده", "studio",
+    "ژانر", "ژانرها", "genre", "genres",
+)
+
+
+def is_plain_label(label: str) -> bool:
+    """آیا این برچسب از آن‌هایی است که مقدار آن نباید بولد شود؟"""
+    for key in NO_BOLD_KEYS:
+        if key and key in label:
+            return True
+    return False
+
+
 BARE_KEYS = {
     "فصل", "پارت", "امتیاز", "ژانر", "استودیو", "زمان", "خلاصه", "هشدار",
     "قسمت", "سال", "رده",
@@ -218,7 +242,7 @@ def format_post_entities(
 
         label, value, value_start, value_end = parsed
         rule = match_rule(label)
-        if rule is None:
+        if rule is None or is_plain_label(label):
             index += 1
             continue
 

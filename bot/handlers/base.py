@@ -11,11 +11,6 @@ from telegram.ext import ContextTypes
 
 from ..config import config
 from ..constants import (
-    MENU_ADD,
-    MENU_BACKUP,
-    MENU_PANEL,
-    MENU_POSTS,
-    SETTINGS_BUTTON,
     BOT_VERSION,
     Msg,
 )
@@ -23,7 +18,7 @@ from ..database import db
 from ..decorators import admin_only, owner_only
 from ..keyboards import main_menu_for
 from ..services.channel_panel import send_or_update_panel
-from ..services.pv import close_panel, render_panel
+from ..services.pv import render_panel
 from ..views import build_posts_list_view, build_settings_view
 
 logger = logging.getLogger(__name__)
@@ -130,6 +125,7 @@ async def handle_unknown_text(
         Msg.MAIN_MENU_PROMPT,
         reply_markup=main_menu_for(user.id if user else None),
     )
+
 
 async def start_manual_post(
     update: Update,

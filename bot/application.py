@@ -22,7 +22,6 @@ from .constants import (
     MENU_POSTS,
     SETTINGS_BUTTON,
 )
-from .database import db
 from .handlers.base import (
     handle_backup,
     open_channel_panel,

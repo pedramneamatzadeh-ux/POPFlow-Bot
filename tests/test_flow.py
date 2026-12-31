@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(_ROOT, "tests"))
 from bot.config import config  # noqa: E402
 from bot.constants import (  # noqa: E402
     STATUS_CONFIRMED,
+    STATUS_NEW,
     STATUS_TENTATIVE,
 )
 from bot.database import db  # noqa: E402
@@ -55,7 +56,6 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self._orig_main = config.MAIN_CHANNEL
         self._orig_photo = config.PHOTO_CHANNEL
         self._orig_slots = list(config.DEFAULT_SLOTS)
-        self._orig_auto_assign = config.AUTO_ASSIGN_SLOT
         self._orig_auto_format = config.AUTO_FORMAT
 
         config.OWNER_ID = 5240053330
@@ -63,7 +63,6 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         config.TEST_CHANNEL = None
         config.MAIN_CHANNEL = None
         config.PHOTO_CHANNEL = None
-        config.AUTO_ASSIGN_SLOT = True
         config.AUTO_FORMAT = True
 
         db.path = os.path.join(self._tmp.name, "popflow.db")
@@ -82,7 +81,6 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         config.MAIN_CHANNEL = self._orig_main
         config.PHOTO_CHANNEL = self._orig_photo
         config.DEFAULT_SLOTS = self._orig_slots
-        config.AUTO_ASSIGN_SLOT = self._orig_auto_assign
         config.AUTO_FORMAT = self._orig_auto_format
         self._tmp.cleanup()
 
@@ -104,32 +102,32 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(post_edits), 1)
         self.assertTrue(post_edits[0].get("entities"))
 
-        # نقطهٔ بعد از پست + ویرایش آن به شناسه
+        # نقطهٔ بعد از پست: بدون هیچ زمان‌بندی خودکاری، همان «•» می‌ماند
         dot_calls = [
             call for call in self.bot.calls_of("send_message")
             if call.get("chat_id") == -100123 and call.get("text") == "•"
         ]
         self.assertEqual(len(dot_calls), 1)
 
-        # زمان موقت خودکار + شناسه
         post = db.get_post(post["id"])
-        self.assertEqual(post["status"], STATUS_TENTATIVE)
-        self.assertTrue(post["code"].startswith("#P"))
-        self.assertTrue(post["tentative_at"])
+        self.assertEqual(post["status"], STATUS_NEW)
+        self.assertEqual(post["code"], "")
+        self.assertFalse(post["tentative_at"])
+        self.assertTrue(post["dot_msg_id"])
 
-        dot_edit = [
+        dot_edits = [
             e for e in edits if e.get("message_id") == post["dot_msg_id"]
         ]
-        self.assertEqual(len(dot_edit), 1)
-        self.assertEqual(dot_edit[0]["text"], post["code"])
+        self.assertEqual(dot_edits, [], "تا زمان‌بندی دستی، نقطهٔ زیر پست نباید عوض شود")
 
-        # اطلاع‌رسانی در پی‌وی مالک
+        # اطلاع‌رسانی در پی‌وی مالک + پیشنهاد نزدیک‌ترین اسلات آزاد
         pv_messages = [
             call for call in self.bot.calls_of("send_message")
             if call.get("chat_id") == 5240053330
         ]
         self.assertGreaterEqual(len(pv_messages), 1)
         self.assertIn("پست جدید", pv_messages[0]["text"])
+        self.assertIn("نزدیک‌ترین اسلات آزاد", pv_messages[0]["text"])
 
     async def test_non_post_message_goes_to_inbox(self):
         message = FakeMessage(202, TEST_CHAT, text="سلام، این یک متن عمومی است")
@@ -358,6 +356,53 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         update.edited_channel_post = edited
         await handle_channel_edit(update, self.context)
         self.assertEqual(db.get_post(post_id)["score"], "9.9")
+
+    async def test_stray_text_shows_main_menu(self):
+        message = FakeMessage(901, PV_CHAT, text="سلام، یه متن بی‌ربط")
+        await handle_text_input(
+            make_update(message=message, chat=PV_CHAT, user=OWNER), self.context
+        )
+        self.assertEqual(len(message.replies), 1)
+        self.assertIn("منوی اصلی", message.replies[0][0])
+
+    async def test_dot_becomes_code_only_after_manual_schedule(self):
+        message = FakeMessage(101, TEST_CHAT, text=POST_TEXT)
+        await handle_channel_post(
+            make_update(message=message, chat=TEST_CHAT, user=None), self.context
+        )
+        post = db.get_post_by_test_message(-100123, 101)
+        self.assertEqual(post["status"], STATUS_NEW)
+        self.assertEqual(post["code"], "")
+
+        # زمانبندی موقت دستی → نقطه به شناسه تبدیل میشود
+        query = FakeQuery(
+            f"pmn:{post['id']}:2027:1:5:11:0", FakeMessage(900, PV_CHAT)
+        )
+        await dispatch_callback(
+            make_update(chat=PV_CHAT, user=OWNER, query=query), self.context
+        )
+        post = db.get_post(post["id"])
+        self.assertEqual(post["code"], "#P20270105_1100")
+        dot_edits = [
+            e for e in self.bot.calls_of("edit_message_text")
+            if e.get("message_id") == post["dot_msg_id"]
+        ]
+        self.assertEqual(dot_edits[-1]["text"], "#P20270105_1100")
+
+        # تغییر زمان → شناسه و نقطه با زمان نهایی هماهنگ میشوند
+        query = FakeQuery(
+            f"pmn:{post['id']}:2027:1:5:14:30", FakeMessage(900, PV_CHAT)
+        )
+        await dispatch_callback(
+            make_update(chat=PV_CHAT, user=OWNER, query=query), self.context
+        )
+        post = db.get_post(post["id"])
+        self.assertEqual(post["code"], "#P20270105_1430")
+        dot_edits = [
+            e for e in self.bot.calls_of("edit_message_text")
+            if e.get("message_id") == post["dot_msg_id"]
+        ]
+        self.assertEqual(dot_edits[-1]["text"], "#P20270105_1430")
 
     async def test_same_exact_minute_is_blocked(self):
         first = db.create_post(

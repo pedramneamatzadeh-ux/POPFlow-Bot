@@ -28,7 +28,6 @@ class DatabaseTestCase(unittest.TestCase):
         self._orig_main = config.MAIN_CHANNEL
         self._orig_photo = config.PHOTO_CHANNEL
         self._orig_slots = list(config.DEFAULT_SLOTS)
-        self._orig_auto = config.AUTO_ASSIGN_SLOT
 
         config.OWNER_ID = 5240053330
         config.ADMIN_IDS = []
@@ -47,7 +46,6 @@ class DatabaseTestCase(unittest.TestCase):
         config.MAIN_CHANNEL = self._orig_main
         config.PHOTO_CHANNEL = self._orig_photo
         config.DEFAULT_SLOTS = self._orig_slots
-        config.AUTO_ASSIGN_SLOT = self._orig_auto
         self._tmp.cleanup()
 
     def _make_post(self, **kwargs) -> int:

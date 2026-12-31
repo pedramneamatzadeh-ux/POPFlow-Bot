@@ -9,7 +9,7 @@
 
 import logging
 import os
-from typing import Any, Dict, List, Optional, Union
+from typing import List, Optional, Union
 
 from dotenv import load_dotenv
 
@@ -59,9 +59,6 @@ class Config:
             os.getenv("DEFAULT_SLOTS")
         )
 
-        self.AUTO_ASSIGN_SLOT: bool = self._parse_bool(
-            os.getenv("AUTO_ASSIGN_SLOT"), True
-        )
         self.AUTO_FORMAT: bool = self._parse_bool(
             os.getenv("AUTO_FORMAT"), True
         )

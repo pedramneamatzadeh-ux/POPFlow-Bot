@@ -5,7 +5,7 @@
 """
 
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from ..utils import normalize_digits
 from .fields import _iter_lines, clean_label, parse_label_line

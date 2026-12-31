@@ -1,10 +1,9 @@
 """اعلان‌ها به مالک و ادمین‌ها (بدون تکرار؛ خطاها نادیده گرفته می‌شوند)."""
 
 import logging
-from typing import Any, Iterable, List, Optional
+from typing import Any, List
 
 from ..config import config
-from ..database import db
 
 logger = logging.getLogger(__name__)
 

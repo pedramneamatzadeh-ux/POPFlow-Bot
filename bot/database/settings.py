@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from ..config import config
 
@@ -51,7 +51,6 @@ class SettingsMixin:
         env_values: Dict[str, Any] = {
             "admin_ids": config.ADMIN_IDS or None,
             "default_slots": config.DEFAULT_SLOTS or None,
-            "auto_assign_slot": config.AUTO_ASSIGN_SLOT,
             "auto_format": config.AUTO_FORMAT,
             "auto_metadata": config.AUTO_METADATA,
         }
@@ -101,6 +100,18 @@ class SettingsMixin:
                         (role, str(value)),
                     )
                 logger.info("کانال «%s» از env به دیتابیس منتقل شد.", role)
+
+    OBSOLETE_KEYS = ("auto_assign_slot",)
+
+    def _drop_obsolete_settings(self) -> None:
+        """کلیدهایی که دیگر وجود ندارند (مثل «انتساب خودکار اسلات») را پاک کن."""
+        with self.connect() as connection:
+            for key in self.OBSOLETE_KEYS:
+                cursor = connection.execute(
+                    "DELETE FROM settings WHERE key = ?", (key,)
+                )
+                if cursor.rowcount:
+                    logger.info("تنظیم منسوخ «%s» از دیتابیس حذف شد.", key)
 
     def _load_settings(self) -> None:
         with self.connect() as connection:
@@ -156,7 +167,6 @@ class SettingsMixin:
                 config.DEFAULT_SLOTS = cleaned
 
         for key, attribute in (
-            ("auto_assign_slot", "AUTO_ASSIGN_SLOT"),
             ("auto_format", "AUTO_FORMAT"),
             ("auto_metadata", "AUTO_METADATA"),
         ):

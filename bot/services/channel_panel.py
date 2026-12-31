@@ -19,6 +19,7 @@ from telegram.ext import ContextTypes
 
 from ..config import config
 from ..constants import (
+    MAX_BUTTON_TEXT_LENGTH,
     STATUS_CONFIRMED,
     STATUS_FAILED,
     STATUS_PUBLISHED,
@@ -27,7 +28,6 @@ from ..constants import (
 )
 from ..database import db
 from ..utils import (
-    TEHRAN_TZ,
     _gregorian_to_jalali,
     build_message_link,
     now_tehran,
@@ -48,7 +48,6 @@ STATUS_ICONS = {
 }
 
 _refresh_task: Optional[asyncio.Task] = None
-_refresh_scheduled_at: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +338,7 @@ async def refresh_panel(bot, *, pin: bool = False) -> bool:
 
 def schedule_refresh(bot) -> None:
     """بروزرسانی پنل را با تأخیر کوتاه زمان‌بندی می‌کند (debounce)."""
-    global _refresh_task, _refresh_scheduled_at
+    global _refresh_task
 
     try:
         loop = asyncio.get_running_loop()
@@ -350,7 +349,6 @@ def schedule_refresh(bot) -> None:
         return
 
     async def _runner() -> None:
-        global _refresh_scheduled_at
         await asyncio.sleep(2.0)
         try:
             await refresh_panel(bot)

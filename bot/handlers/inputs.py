@@ -6,7 +6,6 @@
 - دکمه‌های منوی اصلی همیشه flow را پاک می‌کنند (گم‌شدن در flow قدیمی ممکن نیست).
 """
 
-import json
 import logging
 from typing import Any, Dict, Optional
 
@@ -26,6 +25,7 @@ from ..constants import (
 )
 from ..database import db
 from ..keyboards import ib
+from .base import handle_unknown_text
 from ..services.buttons import (
     deserialize_buttons,
     next_free_row,
@@ -46,7 +46,6 @@ from ..utils import (
     extract_forwarded_message_target,
     normalize_digits,
     normalize_photo_url,
-    now_tehran,
 )
 from ..views import (
     build_buttons_view,
@@ -451,6 +450,8 @@ async def handle_text_input(
 
     flow = context.user_data.get("flow")
     if not flow:
+        # متن بی‌ربط در پی‌وی: فقط منوی اصلی را نشان بده (مثل ربات آپلودر)
+        await handle_unknown_text(update, context)
         return
 
     kind = flow.get("kind")
