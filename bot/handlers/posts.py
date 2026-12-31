@@ -1,7 +1,6 @@
 """دیسپچر دکمه‌های پنل مدیریت پست‌ها در پی‌وی + دکمه‌های پاپ‌آپ کانال."""
 
 import logging
-from datetime import datetime
 from typing import Any, Dict, Optional
 
 from telegram import InlineKeyboardMarkup, Update
@@ -23,20 +22,29 @@ from ..database import db
 from ..keyboards import ib
 from ..services.buttons import (
     deserialize_buttons,
+    find_index_by_uid,
     move_button,
     normalize_buttons,
     serialize_buttons,
 )
+from ..services.sched import (
+    clear_draft,
+    draft_local,
+    get_draft,
+    set_draft,
+)
 from ..services.post_flow import (
+    clear_tentative_time,
     create_post_from_message,
     notify_new_post,
     set_tentative_time,
 )
 from ..services.pv import PV_PANEL_KEY, clear_flow, close_panel, render_panel
 from ..services.slots import validate_future_schedule
-from ..utils import TEHRAN_TZ, json_to_entities
+from ..utils import json_to_entities, utc_now_iso
 from ..views import (
     build_button_inspector_view,
+    build_button_type_view,
     build_buttons_view,
     build_cancel_confirm_view,
     build_confirm_publish_view,
@@ -45,11 +53,12 @@ from ..views import (
     build_meta_view,
     build_post_detail_view,
     build_posts_list_view,
-    build_schedule_day_view,
     build_schedule_done_view,
     build_schedule_hour_view,
     build_schedule_minute_view,
     build_schedule_month_view,
+    build_schedule_panel_view,
+    build_schedule_prompt_view,
 )
 
 logger = logging.getLogger(__name__)
@@ -106,24 +115,51 @@ async def _render(
     context.user_data[PV_PANEL_KEY] = sent.message_id
 
 
+async def _prompt_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[ib("❌ انصراف", callback_data="flow:cancel", style="danger")]]
+    )
+
+
+def _button_index(post: Dict[str, Any], key: Any) -> int:
+    """اندیس دکمه را از روی کلید callback (uid پایدار یا ایندکس) پیدا می‌کند."""
+    buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
+    return find_index_by_uid(buttons, str(key))
+
+
 async def _send_prompt(
     query,
     context: ContextTypes.DEFAULT_TYPE,
     text: str,
 ) -> None:
-    """پیام راهنمای ورودی (با دکمهٔ انصراف) در پی‌وی می‌فرستد."""
+    """پیام راهنمای ورودی را داخل همان پیام پنل نشان می‌دهد (بدون پیام تازه)."""
     message = query.message
+    if message is not None:
+        try:
+            await query.edit_message_text(
+                text=text,
+                reply_markup=await _prompt_markup(),
+                parse_mode="HTML",
+            )
+            context.user_data[PV_PANEL_KEY] = message.message_id
+            return
+        except BadRequest as exc:
+            if "not modified" in str(exc).lower():
+                return
+            logger.debug("ویرایش پیام راهنما ناموفق بود: %s", exc)
+        except TelegramError as exc:
+            logger.debug("ویرایش پیام راهنما ناموفق بود: %s", exc)
+
     chat_id = message.chat.id if message is not None else None
     if chat_id is None:
         return
-    await context.bot.send_message(
+    sent = await context.bot.send_message(
         chat_id=chat_id,
         text=text,
         parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(
-            [[ib("❌ انصراف", callback_data="flow:cancel", style="danger")]]
-        ),
+        reply_markup=await _prompt_markup(),
     )
+    context.user_data[PV_PANEL_KEY] = sent.message_id
 
 
 def _get_post_or_answer(query, post_id: int) -> Optional[Dict[str, Any]]:
@@ -328,18 +364,26 @@ async def _dispatch(
         clear_flow(context)
         await _answer(query, "❌ لغو شد")
 
-        # برگرداندن پنل به صفحهٔ درست: کارت متادیتا یا جزئیات پست
+        # برگرداندن پنل به صفحهٔ درست (همان صفحه‌ای که از آن آمده بودیم)
         post = None
         if flow.get("post_id"):
             post = db.get_post(int(flow["post_id"]))
         if post:
-            if flow.get("kind") == "meta_edit":
+            back = flow.get("back") or ""
+            if back == "meta" or flow.get("kind") == "meta_edit":
                 text, markup = build_meta_view(post, edit_mode=True)
+            elif back == "buttons":
+                text, markup = build_buttons_view(post)
+            elif back == "schedule":
+                draft = get_draft(context, int(post["id"]))
+                text, markup = build_schedule_panel_view(
+                    post, draft, existing_iso=post.get("tentative_at") or ""
+                )
+            elif back == "image":
+                text, markup = build_image_view(post)
             else:
                 text, markup = build_post_detail_view(post)
-            await render_panel(
-                context, update.effective_chat.id, text, markup
-            )
+            await render_panel(context, update.effective_chat.id, text, markup)
 
         # پیام راهنما (که دکمهٔ انصراف دارد) دیگر لازم نیست
         message = query.message
@@ -398,7 +442,7 @@ async def _dispatch(
         return
 
     # ----------------------------------------------------------------
-    #  زمان‌بندی: ماه → روز → ساعت → دقیقه
+    #  زمان‌بندی: پنل POPIC (ماه/روز/سال/ساعت/دقیقه + موقت/نهایی)
     # ----------------------------------------------------------------
     if action == "ps" and len(parts) == 2:
         clear_flow(context)
@@ -407,62 +451,137 @@ async def _dispatch(
         if not post:
             await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
             return
-        text, markup = build_schedule_month_view(post)
-        await _render(query, context, text, markup)
-        return
-
-    if action == "pm" and len(parts) == 4:
-        await _answer(query)
-        post_id = _int(parts[1])
-        year, month = _int(parts[2]), _int(parts[3])
-        post = db.get_post(post_id)
-        if not post:
-            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
-            return
-        text, markup = build_schedule_day_view(post, year, month)
-        await _render(query, context, text, markup)
-        return
-
-    if action == "pdy" and len(parts) == 5:
-        await _answer(query)
-        post_id = _int(parts[1])
-        year, month, day = _int(parts[2]), _int(parts[3]), _int(parts[4])
-        post = db.get_post(post_id)
-        if not post:
-            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
-            return
-        text, markup = build_schedule_hour_view(post, year, month, day)
-        await _render(query, context, text, markup)
-        return
-
-    if action == "phr" and len(parts) == 6:
-        await _answer(query)
-        post_id = _int(parts[1])
-        year, month, day, hour = (
-            _int(parts[2]), _int(parts[3]), _int(parts[4]), _int(parts[5]),
+        # پیش‌نویس قبلی نگه داشته می‌شود تا اگر ادمین از پنل خارج و برگردد، انتخابش نپرد
+        draft = get_draft(context, int(post["id"]))
+        text, markup = build_schedule_panel_view(
+            post, draft, existing_iso=post.get("tentative_at") or ""
         )
+        await _render(query, context, text, markup)
+        return
+
+    if action == "psm" and len(parts) in (2, 3):
+        await _answer(query)
+        post_id = _int(parts[1])
         post = db.get_post(post_id)
         if not post:
             await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
             return
-        text, markup = build_schedule_minute_view(post, year, month, day, hour)
+        if len(parts) == 3:
+            draft = set_draft(context, post_id, month=_int(parts[2]))
+            text, markup = build_schedule_panel_view(
+                post, draft, existing_iso=post.get("tentative_at") or ""
+            )
+            await _render(query, context, text, markup)
+            return
+        draft = get_draft(context, post_id)
+        text, markup = build_schedule_month_view(post, draft)
         await _render(query, context, text, markup)
         return
 
-    if action == "pmn" and len(parts) == 7:
+    if action == "psd" and len(parts) == 2:
         post_id = _int(parts[1])
-        year, month, day, hour, minute = (
-            _int(parts[2]), _int(parts[3]), _int(parts[4]),
-            _int(parts[5]), _int(parts[6]),
+        post = db.get_post(post_id)
+        if not post:
+            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
+            return
+        context.user_data["flow"] = {
+            "kind": "sched_day",
+            "post_id": post_id,
+            "back": "schedule",
+        }
+        draft = get_draft(context, post_id)
+        await _answer(query)
+        text, markup = build_schedule_prompt_view(post, draft, "day")
+        await _render(query, context, text, markup)
+        return
+
+    if action == "psy" and len(parts) == 2:
+        post_id = _int(parts[1])
+        post = db.get_post(post_id)
+        if not post:
+            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
+            return
+        context.user_data["flow"] = {
+            "kind": "sched_year",
+            "post_id": post_id,
+            "back": "schedule",
+        }
+        draft = get_draft(context, post_id)
+        await _answer(query)
+        text, markup = build_schedule_prompt_view(post, draft, "year")
+        await _render(query, context, text, markup)
+        return
+
+    if action == "psh" and len(parts) in (2, 3):
+        await _answer(query)
+        post_id = _int(parts[1])
+        post = db.get_post(post_id)
+        if not post:
+            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
+            return
+        if len(parts) == 3:
+            draft = set_draft(context, post_id, hour=_int(parts[2]))
+            text, markup = build_schedule_panel_view(
+                post, draft, existing_iso=post.get("tentative_at") or ""
+            )
+            await _render(query, context, text, markup)
+            return
+        draft = get_draft(context, post_id)
+        text, markup = build_schedule_hour_view(post, draft)
+        await _render(query, context, text, markup)
+        return
+
+    if action == "psn" and len(parts) in (2, 3):
+        await _answer(query)
+        post_id = _int(parts[1])
+        post = db.get_post(post_id)
+        if not post:
+            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
+            return
+        if len(parts) == 3:
+            draft = set_draft(context, post_id, minute=_int(parts[2]))
+            text, markup = build_schedule_panel_view(
+                post, draft, existing_iso=post.get("tentative_at") or ""
+            )
+            await _render(query, context, text, markup)
+            return
+        draft = get_draft(context, post_id)
+        text, markup = build_schedule_minute_view(post, draft)
+        await _render(query, context, text, markup)
+        return
+
+    if action == "psu" and len(parts) == 2:
+        post_id = _int(parts[1])
+        post = db.get_post(post_id)
+        if not post:
+            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
+            return
+        context.user_data["flow"] = {
+            "kind": "sched_minute",
+            "post_id": post_id,
+            "back": "schedule",
+        }
+        draft = get_draft(context, post_id)
+        await _answer(query)
+        text, markup = build_schedule_prompt_view(post, draft, "minute")
+        await _render(query, context, text, markup)
+        return
+
+    if action in ("psa", "psb") and len(parts) == 2:
+        post_id = _int(parts[1])
+        post = db.get_post(post_id)
+        if not post:
+            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
+            return
+        draft = get_draft(context, post_id)
+        local_dt = draft_local(draft)
+        ok, error = validate_future_schedule(
+            local_dt.year, local_dt.month, local_dt.day,
+            local_dt.hour, local_dt.minute,
         )
-        ok, error = validate_future_schedule(year, month, day, hour, minute)
         if not ok:
             await _answer(query, error, alert=True)
             return
-
-        local_dt = datetime(
-            year, month, day, hour, minute, tzinfo=TEHRAN_TZ
-        )
         clash = db.post_at_slot(
             local_dt.strftime("%Y-%m-%d"),
             local_dt.strftime("%H:%M"),
@@ -477,25 +596,29 @@ async def _dispatch(
             return
 
         await set_tentative_time(context, post_id, local_dt)
+        if action == "psb":
+            if not db.confirm_post(post_id, utc_now_iso()):
+                await _answer(query, "❌ تأیید نهایی ناموفق بود.", alert=True)
+                return
+        await _answer(query, "✅ زمان‌بندی ثبت شد")
+        clear_draft(context)
         post = db.get_post(post_id)
         if post:
             text, markup = build_schedule_done_view(post)
             await _render(query, context, text, markup)
-        await _answer(query, "✅ زمان موقت ثبت شد")
         return
 
-    if action == "pcu" and len(parts) == 6:
+    if action == "psc" and len(parts) == 2:
         post_id = _int(parts[1])
-        context.user_data["flow"] = {
-            "kind": "minute",
-            "post_id": post_id,
-            "year": _int(parts[2]),
-            "month": _int(parts[3]),
-            "day": _int(parts[4]),
-            "hour": _int(parts[5]),
-        }
         await _answer(query)
-        await _send_prompt(query, context, Msg.SCHED_MINUTE_PROMPT)
+        clear_draft(context)
+        post = db.get_post(post_id)
+        if post and post.get("tentative_at"):
+            await clear_tentative_time(context, post_id)
+        post = db.get_post(post_id)
+        if post:
+            text, markup = build_post_detail_view(post)
+            await _render(query, context, text, markup)
         return
 
     # ----------------------------------------------------------------
@@ -518,8 +641,6 @@ async def _dispatch(
         if not post or not post.get("tentative_at"):
             await _answer(query, Msg.SCHED_PAST_ERROR, alert=True)
             return
-        from ..utils import utc_now_iso
-
         ok = db.confirm_post(post_id, utc_now_iso())
         if not ok:
             await _answer(query, "❌ تأیید ناموفق بود؛ وضعیت پست را بررسی کن.", alert=True)
@@ -611,7 +732,7 @@ async def _dispatch(
         return
 
     # ----------------------------------------------------------------
-    #  دکمه‌ها
+    #  دکمه‌ها (پنل POPIC: چیدمان آینه‌ای + بازرس دکمه)
     # ----------------------------------------------------------------
     if action == "pb" and len(parts) == 2:
         clear_flow(context)
@@ -619,22 +740,34 @@ async def _dispatch(
         await _show_buttons(query, context, _int(parts[1]))
         return
 
-    if action == "pbt" and len(parts) == 3:
+    if action == "pbt" and len(parts) in (2, 3):
         post_id = _int(parts[1])
-        btn_type = parts[2]
         post = db.get_post(post_id)
         if not post:
             await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
             return
+        if len(parts) == 2:
+            await _answer(query)
+            text, markup = build_button_type_view(post)
+            await _render(query, context, text, markup)
+            return
+
+        btn_type = parts[2]
+        if btn_type not in ("url", "popup", "copy"):
+            await _answer(query)
+            return
         buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
         if len(buttons) >= MAX_BUTTONS:
-            await _answer(query, Msg.BTN_LIMIT_REACHED.format(max=MAX_BUTTONS), alert=True)
+            await _answer(
+                query, Msg.BTN_LIMIT_REACHED.format(max=MAX_BUTTONS), alert=True
+            )
             return
         context.user_data["flow"] = {
             "kind": "btn_text",
             "post_id": post_id,
             "btn_type": btn_type,
             "index": None,
+            "back": "buttons",
         }
         await _answer(query)
         await _send_prompt(query, context, Msg.BTN_TEXT_PROMPT)
@@ -642,10 +775,13 @@ async def _dispatch(
 
     if action == "pbi" and len(parts) == 3:
         post_id = _int(parts[1])
-        index = _int(parts[2])
         post = db.get_post(post_id)
         if not post:
             await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
+            return
+        index = _button_index(post, parts[2])
+        if index < 0:
+            await _answer(query, Msg.BTN_NOT_FOUND, alert=True)
             return
         text, markup = build_button_inspector_view(post, index)
         await _answer(query)
@@ -654,12 +790,22 @@ async def _dispatch(
 
     if action == "pbe" and len(parts) == 3:
         post_id = _int(parts[1])
-        index = _int(parts[2])
+        post = db.get_post(post_id)
+        if not post:
+            await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
+            return
+        index = _button_index(post, parts[2])
+        if index < 0:
+            await _answer(query, Msg.BTN_NOT_FOUND, alert=True)
+            return
+        buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
         context.user_data["flow"] = {
             "kind": "btn_text",
             "post_id": post_id,
             "btn_type": None,
             "index": index,
+            "uid": buttons[index].get("uid") if index < len(buttons) else None,
+            "back": "buttons",
         }
         await _answer(query)
         await _send_prompt(query, context, Msg.BTN_TEXT_PROMPT)
@@ -667,11 +813,11 @@ async def _dispatch(
 
     if action == "pbv" and len(parts) == 3:
         post_id = _int(parts[1])
-        index = _int(parts[2])
         post = db.get_post(post_id)
         if not post:
             await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
             return
+        index = _button_index(post, parts[2])
         buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
         if not (0 <= index < len(buttons)):
             await _answer(query, "❌ دکمه پیدا نشد.", alert=True)
@@ -680,6 +826,8 @@ async def _dispatch(
             "kind": "btn_value",
             "post_id": post_id,
             "index": index,
+            "uid": buttons[index].get("uid"),
+            "back": "buttons",
         }
         btn_type = buttons[index].get("type", "url")
         label = buttons[index].get("text", "")
@@ -695,7 +843,6 @@ async def _dispatch(
 
     if action == "pbs" and len(parts) == 4:
         post_id = _int(parts[1])
-        index = _int(parts[2])
         style_raw = parts[3]
         style = None if style_raw == "none" else style_raw
         post = db.get_post(post_id)
@@ -703,8 +850,9 @@ async def _dispatch(
             await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
             return
         buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
+        index = _button_index(post, parts[2])
         if not (0 <= index < len(buttons)):
-            await _answer(query, "❌ دکمه پیدا نشد.", alert=True)
+            await _answer(query, Msg.BTN_NOT_FOUND, alert=True)
             return
         buttons[index]["style"] = style
         db.update_post(post_id, buttons_json=serialize_buttons(buttons))
@@ -716,34 +864,43 @@ async def _dispatch(
 
     if action == "pbm" and len(parts) == 4:
         post_id = _int(parts[1])
-        index = _int(parts[2])
         direction = parts[3]
         post = db.get_post(post_id)
         if not post:
             await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
             return
-        buttons = move_button(
+        index = _button_index(post, parts[2])
+        if index < 0:
+            await _answer(query, Msg.BTN_NOT_FOUND, alert=True)
+            return
+        buttons, new_index = move_button(
             deserialize_buttons(post.get("buttons_json")), index, direction
         )
         db.update_post(post_id, buttons_json=serialize_buttons(buttons))
         await _answer(query)
-        await _show_buttons(query, context, post_id)
+        post = db.get_post(post_id)
+        if post and 0 <= new_index < len(normalize_buttons(buttons)):
+            # بعد از جابه‌جایی، همان دکمه در جای جدیدش باز می‌ماند
+            text, markup = build_button_inspector_view(post, new_index)
+            await _render(query, context, text, markup)
+        else:
+            await _show_buttons(query, context, post_id)
         return
 
     if action == "pbd" and len(parts) == 3:
         post_id = _int(parts[1])
-        index = _int(parts[2])
         post = db.get_post(post_id)
         if not post:
             await _answer(query, Msg.POST_DETAIL_NOT_FOUND, alert=True)
             return
         buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
+        index = _button_index(post, parts[2])
         if not (0 <= index < len(buttons)):
-            await _answer(query, "❌ دکمه پیدا نشد.", alert=True)
+            await _answer(query, Msg.BTN_NOT_FOUND, alert=True)
             return
         buttons.pop(index)
         db.update_post(post_id, buttons_json=serialize_buttons(buttons))
-        await _answer(query, "🗑 دکمه حذف شد")
+        await _answer(query, Msg.BTN_DELETED)
         await _show_buttons(query, context, post_id)
         return
 
@@ -770,16 +927,34 @@ async def _dispatch(
             await _answer(query, "⚠️ اول لینک عکس را ثبت کن.", alert=True)
             return
         if mode == MEDIA_PHOTO and not (post.get("photo_file_id") or "").strip():
-            await _answer(query, "⚠️ این پست عکسی در چنل تست ندارد؛ حالت دیگر را انتخاب کن.", alert=True)
+            await _answer(
+                query,
+                "⚠️ اول عکسی آپلود کن (دکمهٔ «📷 آپلود عکس»).",
+                alert=True,
+            )
             return
         db.update_post(post_id, media_type=mode)
         await _answer(query, "✅ حالت رسانه ذخیره شد")
         await _show_image(query, context, post_id)
         return
 
-    if action == "pia" and len(parts) == 2:
+    if action == "pia" and len(parts) in (2, 3):
         post_id = _int(parts[1])
-        context.user_data["flow"] = {"kind": "image_link", "post_id": post_id}
+        mode = parts[2] if len(parts) == 3 else "link"
+        if mode == "photo":
+            context.user_data["flow"] = {
+                "kind": "image_photo",
+                "post_id": post_id,
+                "back": "image",
+            }
+            await _answer(query)
+            await _send_prompt(query, context, Msg.IMG_PHOTO_PROMPT)
+            return
+        context.user_data["flow"] = {
+            "kind": "image_link",
+            "post_id": post_id,
+            "back": "image",
+        }
         await _answer(query)
         await _send_prompt(query, context, Msg.IMG_LINK_PROMPT)
         return

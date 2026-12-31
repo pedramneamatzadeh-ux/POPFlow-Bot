@@ -251,6 +251,36 @@ class PostsMixin:
                 (int(post_id),),
             )
 
+    def _backfill_button_uids(self) -> int:
+        """به دکمه‌های ذخیره‌شدهٔ قدیمی شناسهٔ پایدار (uid) می‌دهد.
+
+        فقط دادهٔ داخل `buttons_json` را کامل می‌کند؛ اسکیمای جدول تغییر نمی‌کند.
+        """
+        from ..services.buttons import (
+            deserialize_buttons,
+            ensure_uids,
+            serialize_buttons,
+        )
+
+        with self.connect() as connection:
+            rows = connection.execute("SELECT id, buttons_json FROM posts").fetchall()
+
+        changed = 0
+        for row in rows:
+            buttons = deserialize_buttons(row["buttons_json"])
+            if not buttons or all(item.get("uid") for item in buttons):
+                continue
+            ensure_uids(buttons)
+            with self.connect() as connection:
+                connection.execute(
+                    "UPDATE posts SET buttons_json = ? WHERE id = ?",
+                    (serialize_buttons(buttons), int(row["id"])),
+                )
+            changed += 1
+        if changed:
+            logger.info("شناسهٔ دکمه‌ها برای %s پست تکمیل شد.", changed)
+        return changed
+
     def confirm_post(self, post_id: int, confirmed_at: str) -> bool:
         with self.connect() as connection:
             cursor = connection.execute(

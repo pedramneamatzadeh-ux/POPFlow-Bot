@@ -87,6 +87,45 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self._tmp.cleanup()
 
     # ------------------------------------------------------------------
+    #  کمکی‌های پنل
+    # ------------------------------------------------------------------
+    async def _cb(self, data: str, message_id: int = 900):
+        query = FakeQuery(data, FakeMessage(message_id, PV_CHAT))
+        await dispatch_callback(
+            make_update(chat=PV_CHAT, user=OWNER, query=query), self.context
+        )
+        return query
+
+    async def _text(self, text: str, message_id: int = 901):
+        message = FakeMessage(message_id, PV_CHAT, text=text)
+        await handle_text_input(
+            make_update(message=message, chat=PV_CHAT, user=OWNER), self.context
+        )
+        return message
+
+    async def _schedule_to(
+        self,
+        post_id: int,
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+        *,
+        final: bool = False,
+    ):
+        """از طریق پنل زمان‌بندی (POPIC) زمان را تنظیم و ثبت می‌کند."""
+        await self._cb(f"ps:{post_id}")
+        await self._cb(f"psy:{post_id}")
+        await self._text(str(year))
+        await self._cb(f"psm:{post_id}:{month}")
+        await self._cb(f"psd:{post_id}")
+        await self._text(str(day))
+        await self._cb(f"psh:{post_id}:{hour}")
+        await self._cb(f"psn:{post_id}:{minute}")
+        return await self._cb(f"ps{'b' if final else 'a'}:{post_id}")
+
+    # ------------------------------------------------------------------
     async def test_new_post_creates_record_formats_and_notifies(self):
         message = FakeMessage(101, TEST_CHAT, text=POST_TEXT)
         update = make_update(message=message, chat=TEST_CHAT, user=None)
@@ -439,17 +478,13 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
             created_by=5240053330,
         )
 
-        # ماه → روز → ساعت → دقیقه
-        for data in (
-            f"ps:{post_id}",
-            f"pm:{post_id}:2027:1",
-            f"pdy:{post_id}:2027:1:5",
-            f"phr:{post_id}:2027:1:5:11",
-            f"pmn:{post_id}:2027:1:5:11:0",
-        ):
-            query = FakeQuery(data, FakeMessage(900, PV_CHAT))
-            update = make_update(chat=PV_CHAT, user=OWNER, query=query)
-            await dispatch_callback(update, self.context)
+        # پنل POPIC: پیش‌فرض «همین الان» است
+        panel = await self._cb(f"ps:{post_id}")
+        self.assertIn("زمان‌بندی", panel.edits[-1][0])
+        self.assertIn("زمان انتخابی", panel.edits[-1][0])
+
+        # سال ← ماه ← روز ← ساعت ← دقیقه ← ثبت موقت
+        await self._schedule_to(post_id, 2027, 1, 5, 11, 0)
 
         post = db.get_post(post_id)
         self.assertEqual(post["status"], STATUS_TENTATIVE)
@@ -458,45 +493,80 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(post["code"], "#P20270105_1100")
 
         # تأیید نهایی
-        query = FakeQuery(f"pcf:{post_id}", FakeMessage(900, PV_CHAT))
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
-        query = FakeQuery(f"pcfy:{post_id}", FakeMessage(900, PV_CHAT))
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        await self._cb(f"pcf:{post_id}")
+        await self._cb(f"pcfy:{post_id}")
         self.assertEqual(db.get_post(post_id)["status"], STATUS_CONFIRMED)
 
+    async def test_schedule_final_button_confirms_in_one_step(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            anime_name="Psycho-Pass", created_by=5240053330,
+        )
+        await self._schedule_to(post_id, 2027, 1, 5, 11, 0, final=True)
+        post = db.get_post(post_id)
+        self.assertEqual(post["status"], STATUS_CONFIRMED)
+        self.assertEqual(post["slot_time"], "11:00")
+
+    async def test_schedule_clear_removes_time_and_resets_dot(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            anime_name="Psycho-Pass", created_by=5240053330,
+        )
+        await self._schedule_to(post_id, 2027, 1, 5, 11, 0)
+        self.assertEqual(db.get_post(post_id)["code"], "#P20270105_1100")
+        await self._cb(f"psc:{post_id}")
+        post = db.get_post(post_id)
+        self.assertEqual(post["status"], STATUS_NEW)
+        self.assertEqual(post["code"], "")
+        self.assertFalse(post["tentative_at"])
+
     async def test_past_schedule_is_rejected(self):
+        from bot.services.sched import set_draft
+
         post_id = db.create_post(
             test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
             created_by=5240053330,
         )
-        query = FakeQuery(
-            f"pmn:{post_id}:2020:1:1:11:0", FakeMessage(900, PV_CHAT)
-        )
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        await self._cb(f"ps:{post_id}")
+        set_draft(self.context, post_id, year=2020, month=1, day=1, hour=11, minute=0)
+        query = await self._cb(f"psa:{post_id}")
         post = db.get_post(post_id)
         self.assertEqual(post["status"], "new")
         self.assertEqual(post["code"], "")
         self.assertTrue(query.answers and query.answers[-1][1])  # alert
 
-    async def test_custom_minute_flow(self):
+    async def test_schedule_year_input_rejects_old_year(self):
         post_id = db.create_post(
             test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
             created_by=5240053330,
         )
-        query = FakeQuery(
-            f"pcu:{post_id}:2027:1:5:11", FakeMessage(900, PV_CHAT)
-        )
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
-        self.assertEqual(self.context.user_data["flow"]["kind"], "minute")
+        await self._cb(f"ps:{post_id}")
+        await self._cb(f"psy:{post_id}")
+        self.assertEqual(self.context.user_data["flow"]["kind"], "sched_year")
+        await self._text("2020")
+        self.assertEqual(self.context.user_data["flow"]["kind"], "sched_year")
+        draft = self.context.user_data["sched"]
+        self.assertGreaterEqual(draft["year"], 2026)
 
-        message = FakeMessage(901, PV_CHAT, text="30")
-        update = make_update(message=message, chat=PV_CHAT, user=OWNER)
-        await handle_text_input(update, self.context)
+    async def test_custom_minute_flow(self):
+        from bot.services.sched import set_draft
+
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+        await self._cb(f"ps:{post_id}")
+        set_draft(self.context, post_id, year=2027, month=1, day=5, hour=11, minute=0)
+        await self._cb(f"psu:{post_id}")
+        self.assertEqual(self.context.user_data["flow"]["kind"], "sched_minute")
+
+        await self._text("30")
+        self.assertNotIn("flow", self.context.user_data)
+        await self._cb(f"psa:{post_id}")
 
         post = db.get_post(post_id)
         self.assertEqual(post["slot_time"], "11:30")
         self.assertEqual(post["code"], "#P20270105_1130")
-        self.assertNotIn("flow", self.context.user_data)
 
     # ------------------------------------------------------------------
     async def test_button_flow(self):
@@ -524,6 +594,95 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(buttons[0]["text"], "مشاهده")
         self.assertEqual(buttons[0]["url"], "https://t.me/popanime/123")
         self.assertNotIn("flow", self.context.user_data)
+
+    async def _add_url_button(self, post_id: int, label: str, url: str):
+        await self._cb(f"pbt:{post_id}:url")
+        await self._text(label)
+        await self._text(url)
+
+    def _buttons(self, post_id: int):
+        from bot.services.buttons import deserialize_buttons
+
+        return deserialize_buttons(db.get_post(post_id)["buttons_json"])
+
+    async def test_buttons_panel_uses_stable_uids(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+        await self._add_url_button(post_id, "دانلود", "https://t.me/popanime/1")
+        await self._add_url_button(post_id, "پخش", "https://t.me/popanime/2")
+
+        buttons = self._buttons(post_id)
+        self.assertTrue(all(b.get("uid") for b in buttons))
+        self.assertNotEqual(buttons[0]["uid"], buttons[1]["uid"])
+
+        # دکمه‌های پنل باید با شناسه ساخته شوند، نه با ایندکس لیست
+        query = await self._cb(f"pb:{post_id}")
+        markup = query.edits[-1][1]
+        keys = [
+            str(row[0].callback_data).split(":")[-1]
+            for row in markup.inline_keyboard
+            if str(row[0].callback_data).startswith("pbi:")
+        ]
+        self.assertEqual(keys, [buttons[0]["uid"], buttons[1]["uid"]])
+
+    async def test_move_lower_button_up_keeps_its_identity(self):
+        """باگ POPIC: جابه‌جایی دکمهٔ پایین به بالا، دکمهٔ بالایی را رنگی می‌کرد."""
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+        await self._add_url_button(post_id, "بالا", "https://t.me/popanime/1")
+        await self._add_url_button(post_id, "پایین", "https://t.me/popanime/2")
+
+        buttons = self._buttons(post_id)
+        lower_uid = buttons[1]["uid"]
+        upper_uid = buttons[0]["uid"]
+
+        # پنل دکمه‌ها ← دکمهٔ پایین ← «ردیف بالا»
+        await self._cb(f"pb:{post_id}")
+        await self._cb(f"pbi:{post_id}:{lower_uid}")
+        await self._cb(f"pbm:{post_id}:{lower_uid}:up")
+
+        buttons = self._buttons(post_id)
+        self.assertEqual([b["text"] for b in buttons], ["پایین", "بالا"])
+        self.assertEqual(buttons[0]["uid"], lower_uid)
+
+        # همان دکمه رنگی می‌شود، نه دکمهٔ بالایی
+        await self._cb(f"pbs:{post_id}:{lower_uid}:danger")
+        buttons = self._buttons(post_id)
+        by_uid = {b["uid"]: b for b in buttons}
+        self.assertEqual(by_uid[lower_uid]["style"], "danger")
+        self.assertIsNone(by_uid[upper_uid]["style"])
+
+    async def test_move_between_rows_keeps_its_identity(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+        await self._add_url_button(post_id, "الف", "https://t.me/popanime/1")
+        await self._add_url_button(post_id, "ب", "https://t.me/popanime/2")
+        await self._add_url_button(post_id, "ج", "https://t.me/popanime/3")
+
+        buttons = self._buttons(post_id)
+        target = buttons[2]["uid"]
+        # دکمهٔ سوم را «ردیف جدا» کن، بعد رنگش کن
+        await self._cb(f"pbm:{post_id}:{target}:new_row")
+        buttons = self._buttons(post_id)
+        self.assertEqual(buttons[2]["row"], 2)
+        await self._cb(f"pbs:{post_id}:{target}:primary")
+        buttons = self._buttons(post_id)
+        self.assertEqual([b["style"] for b in buttons], [None, None, "primary"])
+
+    async def test_unknown_button_key_is_rejected(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            created_by=5240053330,
+        )
+        await self._add_url_button(post_id, "الف", "https://t.me/popanime/1")
+        query = await self._cb(f"pbi:{post_id}:u_deadbeef")
+        self.assertTrue(query.answers and query.answers[-1][1])
 
     async def test_image_link_flow(self):
         post_id = db.create_post(
@@ -629,17 +788,21 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         panel_id = self.context.user_data.get("pv_panel_msg")
         self.assertTrue(panel_id)
 
-        query = FakeQuery(f"pxe:{post_id}:studio", FakeMessage(901, PV_CHAT))
+        query = FakeQuery(f"pxe:{post_id}:studio", FakeMessage(900, PV_CHAT))
         await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
         self.assertEqual(self.context.user_data["flow"]["kind"], "meta_edit")
+        # راهنما داخل همان پیام پنل ویرایش شد، نه پیام تازه
+        self.assertTrue(query.edits)
+        self.assertEqual(
+            [c for c in self.bot.calls_of("send_message") if c.get("chat_id") == PV_CHAT.id],
+            [],
+        )
 
-        # انصراف: فلو پاک شود، پیام راهنما حذف شود و پنل به کارت متادیتا برگردد
-        prompt = FakeMessage(901, PV_CHAT)
-        cancel = FakeQuery("flow:cancel", prompt)
+        # انصراف: فلو پاک شود و پنل به کارت متادیتا برگردد
+        cancel = FakeQuery("flow:cancel", FakeMessage(900, PV_CHAT))
         await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=cancel), self.context)
 
         self.assertNotIn("flow", self.context.user_data)
-        self.assertTrue(prompt.deleted)
         edits = [
             call for call in self.bot.calls_of("edit_message_text")
             if call.get("message_id") == panel_id
@@ -655,13 +818,16 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("flow", self.context.user_data)
         self.assertTrue(prompt.deleted)
 
-    async def test_stray_text_shows_main_menu(self):
+    async def test_stray_text_is_ignored(self):
         message = FakeMessage(901, PV_CHAT, text="سلام، یه متن بی‌ربط")
         await handle_text_input(
             make_update(message=message, chat=PV_CHAT, user=OWNER), self.context
         )
-        self.assertEqual(len(message.replies), 1)
-        self.assertIn("منوی اصلی", message.replies[0][0])
+        self.assertEqual(message.replies, [])
+        self.assertEqual(
+            [c for c in self.bot.calls_of("send_message") if c.get("chat_id") == PV_CHAT.id],
+            [],
+        )
 
     async def test_dot_becomes_code_only_after_manual_schedule(self):
         message = FakeMessage(101, TEST_CHAT, text=POST_TEXT)
@@ -672,13 +838,8 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(post["status"], STATUS_NEW)
         self.assertEqual(post["code"], "")
 
-        # زمانبندی موقت دستی → نقطه به شناسه تبدیل میشود
-        query = FakeQuery(
-            f"pmn:{post['id']}:2027:1:5:11:0", FakeMessage(900, PV_CHAT)
-        )
-        await dispatch_callback(
-            make_update(chat=PV_CHAT, user=OWNER, query=query), self.context
-        )
+        # زمان‌بندی موقت دستی ← نقطه به شناسه تبدیل می‌شود
+        await self._schedule_to(post["id"], 2027, 1, 5, 11, 0)
         post = db.get_post(post["id"])
         self.assertEqual(post["code"], "#P20270105_1100")
         dot_edits = [
@@ -687,13 +848,8 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(dot_edits[-1]["text"], "#P20270105_1100")
 
-        # تغییر زمان → شناسه و نقطه با زمان نهایی هماهنگ میشوند
-        query = FakeQuery(
-            f"pmn:{post['id']}:2027:1:5:14:30", FakeMessage(900, PV_CHAT)
-        )
-        await dispatch_callback(
-            make_update(chat=PV_CHAT, user=OWNER, query=query), self.context
-        )
+        # تغییر زمان ← شناسه و نقطه با زمان جدید هماهنگ می‌شوند
+        await self._schedule_to(post["id"], 2027, 1, 5, 14, 30)
         post = db.get_post(post["id"])
         self.assertEqual(post["code"], "#P20270105_1430")
         dot_edits = [
@@ -711,25 +867,22 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
             test_chat_id=-100123, test_msg_id=102, text=POST_TEXT,
             anime_name="B", created_by=5240053330,
         )
-
-        q1 = FakeQuery(f"pmn:{first}:2027:1:5:11:0", FakeMessage(900, PV_CHAT))
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=q1), self.context)
+        await self._schedule_to(first, 2027, 1, 5, 11, 0)
         self.assertEqual(db.get_post(first)["code"], "#P20270105_1100")
 
-        # همان دقیقه برای پست دوم: باید رد شود و شناسه تکراری ساخته نشود
-        q2 = FakeQuery(f"pmn:{second}:2027:1:5:11:0", FakeMessage(900, PV_CHAT))
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=q2), self.context)
+        # همان دقیقه برای پست دوم: باید رد شود و شناسهٔ تکراری ساخته نشود
+        q2 = await self._schedule_to(second, 2027, 1, 5, 11, 0)
         self.assertEqual(db.get_post(second)["status"], "new")
-        self.assertEqual(db.get_post(second)["code"], "")
         self.assertTrue(q2.answers and q2.answers[-1][1])
         self.assertIn("#P20270105_1100", q2.answers[-1][0])
 
         # ولی همان ساعت با دقیقهٔ دیگر آزاد است
-        q3 = FakeQuery(f"pmn:{second}:2027:1:5:11:30", FakeMessage(900, PV_CHAT))
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=q3), self.context)
+        await self._schedule_to(second, 2027, 1, 5, 11, 30)
         self.assertEqual(db.get_post(second)["code"], "#P20270105_1130")
 
     async def test_custom_minute_flow_respects_taken_slot(self):
+        from bot.services.sched import set_draft
+
         first = db.create_post(
             test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
             anime_name="A", created_by=5240053330,
@@ -738,23 +891,24 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
             test_chat_id=-100123, test_msg_id=102, text=POST_TEXT,
             anime_name="B", created_by=5240053330,
         )
-        q1 = FakeQuery(f"pmn:{first}:2027:1:5:11:30", FakeMessage(900, PV_CHAT))
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=q1), self.context)
+        await self._schedule_to(first, 2027, 1, 5, 11, 30)
 
-        query = FakeQuery(f"pcu:{second}:2027:1:5:11", FakeMessage(900, PV_CHAT))
-        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        await self._cb(f"ps:{second}")
+        set_draft(self.context, second, year=2027, month=1, day=5, hour=11, minute=0)
+        await self._cb(f"psu:{second}")
+        self.assertEqual(self.context.user_data["flow"]["kind"], "sched_minute")
 
-        message = FakeMessage(901, PV_CHAT, text="30")
-        await handle_text_input(make_update(message=message, chat=PV_CHAT, user=OWNER), self.context)
-
+        await self._text("30")
+        clash = await self._cb(f"psa:{second}")
         self.assertEqual(db.get_post(second)["status"], "new")
-        self.assertEqual(self.context.user_data["flow"]["kind"], "minute")  # flow حفظ شده
+        self.assertTrue(clash.answers and clash.answers[-1][1])
 
         # دقیقهٔ آزاد را بپذیر
-        message = FakeMessage(902, PV_CHAT, text="45")
-        await handle_text_input(make_update(message=message, chat=PV_CHAT, user=OWNER), self.context)
+        await self._cb(f"ps:{second}")
+        await self._cb(f"psu:{second}")
+        await self._text("45")
+        await self._cb(f"psa:{second}")
         self.assertEqual(db.get_post(second)["code"], "#P20270105_1145")
-        self.assertNotIn("flow", self.context.user_data)
 
     async def test_manual_post_flow(self):
         query = FakeQuery("padd", FakeMessage(900, PV_CHAT))

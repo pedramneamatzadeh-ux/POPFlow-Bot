@@ -93,14 +93,36 @@ class ButtonModelTests(unittest.TestCase):
             {"text": "a", "url": "https://t.me/x", "row": 0},
             {"text": "b", "url": "https://t.me/x", "row": 0},
         ]
-        moved = move_button(buttons, 0, "right")
+        moved, new_index = move_button(buttons, 0, "right")
         self.assertEqual([b["text"] for b in moved], ["b", "a"])
+        self.assertEqual(new_index, 1)
+        self.assertEqual(moved[new_index]["text"], "a")
 
     def test_move_button_new_row(self):
         buttons = [{"text": "a", "url": "https://t.me/x", "row": 0}]
-        moved = move_button(buttons, 0, "new_row")
+        moved, new_index = move_button(buttons, 0, "new_row")
         self.assertEqual(moved[0]["row"], 0)
+        self.assertEqual(new_index, 0)
 
+    def test_move_button_up_reports_the_moved_button(self):
+        """باگ قدیمی: بعد از جابه‌جایی، ایندکس دکمهٔ اشتباه برای رنگ/ویرایش برمی‌گشت."""
+        buttons = [
+            {"text": "بالا", "url": "https://t.me/x", "row": 0},
+            {"text": "پایین", "url": "https://t.me/x", "row": 1},
+        ]
+        moved, new_index = move_button(buttons, 1, "up")
+        self.assertEqual(moved[new_index]["text"], "پایین")
+        self.assertEqual(new_index, 0)
+        self.assertEqual([b["text"] for b in moved], ["پایین", "بالا"])
+
+    def test_move_button_down_reports_the_moved_button(self):
+        buttons = [
+            {"text": "بالا", "url": "https://t.me/x", "row": 0},
+            {"text": "پایین", "url": "https://t.me/x", "row": 1},
+        ]
+        moved, new_index = move_button(buttons, 0, "down")
+        self.assertEqual(moved[new_index]["text"], "بالا")
+        self.assertEqual(new_index, 1)
 
 if __name__ == "__main__":
     unittest.main()

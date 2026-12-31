@@ -143,23 +143,28 @@ class ViewTests(unittest.TestCase):
         self.assertNotIn("📝 خلاصه داستان", labels)
 
     def test_schedule_views(self):
+        from bot.services.sched import default_draft
+
         post = dict(SAMPLE_POST)
+        draft = default_draft()
         for builder in (
+            views.build_schedule_panel_view,
             views.build_schedule_month_view,
-            views.build_schedule_day_view,
             views.build_schedule_hour_view,
             views.build_schedule_minute_view,
         ):
-            if builder is views.build_schedule_month_view:
-                text, markup = builder(post)
-            elif builder is views.build_schedule_day_view:
-                text, markup = builder(post, 2026, 12)
-            elif builder is views.build_schedule_hour_view:
-                text, markup = builder(post, 2026, 12, 28)
-            else:
-                text, markup = builder(post, 2026, 12, 28, 11)
+            text, markup = builder(post, draft)
             self.assertTrue(text)
             self._check_buttons(markup)
+        for field in ("day", "year", "minute"):
+            text, markup = views.build_schedule_prompt_view(post, draft, field)
+            self.assertTrue(text)
+            self._check_buttons(markup)
+        text, markup = views.build_schedule_panel_view(post, draft, existing_iso="2027-01-05T07:30:00+00:00")
+        self.assertIn("زمان\u200cبندی موقت", text)
+        self.assertIn("زمان\u200cبندی نهایی", text)
+        self.assertIn("انتخابی", text)
+        self._check_buttons(markup)
 
     def test_buttons_views(self):
         post = dict(SAMPLE_POST)

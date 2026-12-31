@@ -18,7 +18,6 @@ from .constants import (
     MEDIA_LABELS,
     MEDIA_LINK,
     MEDIA_NONE,
-    MEDIA_PHOTO,
     META_APPROVED,
     META_REJECTED,
     STATUS_CANCELLED,
@@ -42,6 +41,7 @@ from .services.buttons import (
     group_buttons_by_row,
     normalize_buttons,
 )
+from .services.sched import days_in_month, month_name_fa
 from .utils import fmt_tehran, now_tehran
 
 SEP = "━━━━━━━━━━━━━━━━"
@@ -483,27 +483,107 @@ def build_meta_view(post: Dict[str, Any], edit_mode: bool = False) -> Tuple[str,
 # ---------------------------------------------------------------------------
 #  زمان‌بندی
 # ---------------------------------------------------------------------------
-def build_schedule_month_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboardMarkup]:
+def _draft_text(draft: Dict[str, int]) -> str:
+    date_part = f"{int(draft['year']):04d}/{int(draft['month']):02d}/{int(draft['day']):02d}"
+    time_part = f"{int(draft['hour']):02d}:{int(draft['minute']):02d}"
+    return f"{_to_fa(date_part)} — {_to_fa(time_part)}"
+
+
+def _to_fa(value: str) -> str:
+    table = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+    return str(value).translate(table)
+
+
+def _sched_state(text: str, empty: str) -> str:
+    """نمایش یک زمان ثبت‌شده (یا «ثبت نشده») در پنل زمان‌بندی."""
+    if not text:
+        return f"<b>{empty}</b>"
+    return f"<code>{text}</code>"
+
+
+def build_schedule_panel_view(
+    post: Dict[str, Any],
+    draft: Dict[str, int],
+    *,
+    existing_iso: str = "",
+    message: str = "",
+) -> Tuple[str, InlineKeyboardMarkup]:
+    """پنل اصلی زمان‌بندی (به سبک POPIC): یک پیام با دکمه‌های ماه/روز/سال/ساعت/دقیقه."""
     post_id = int(post["id"])
     now = now_tehran()
+    now_text = (
+        f"{_to_fa(f'{now.year:04d}')}/{_to_fa(f'{now.month:02d}')}/{_to_fa(f'{now.day:02d}')}"
+        f" — {_to_fa(f'{now.hour:02d}')}:{_to_fa(f'{now.minute:02d}')}"
+    )
+    tentative = fmt_tehran(existing_iso) if existing_iso else ""
+    confirmed_iso = post.get("confirmed_at") or ""
+    final = fmt_tehran(confirmed_iso) if confirmed_iso else ""
+
     lines = [
-        f"📅 <b>{Msg.SCHED_TITLE}</b>",
+        f"<b>{Msg.SCHED_TITLE}</b>",
         SEP,
         f"🎬 {esc(post_title(post))}",
         "",
-        f"🕐 زمان فعلی: <b>{_when_text(post)}</b>",
-        "⚠️ زمان موقت است؛ برای انتشار باید «تأیید نهایی» بزنی.",
+        f"🕐 زمان فعلی (تهران): <code>{now_text}</code>",
+        f"📅 زمان انتخابی: <b>{_draft_text(draft)}</b>",
         "",
-        f"📅 <b>ماه را انتخاب کن</b> — سال {now.year}",
+        f"📌 زمان‌بندی موقت: {_sched_state(tentative, 'ثبت نشده')}",
+        f"🏁 زمان‌بندی نهایی: {_sched_state(final, 'ثبت نشده')}",
     ]
+    if message:
+        lines.extend(["", message])
+    lines.extend(
+        [
+            "",
+            "روی هر دکمه بزن تا مقدار آن را عوض کنی؛ پیش‌فرض «همین الان» است.",
+            "💡 «زمان‌بندی موقت» فقط زمان را ثبت می‌کند؛ «زمان‌بندی نهایی» همان را تأیید هم می‌کند.",
+        ]
+    )
 
+    rows: List[List[Any]] = [
+        [
+            ib("📅 ماه", callback_data=f"psm:{post_id}"),
+            ib("📆 روز", callback_data=f"psd:{post_id}"),
+            ib("📅 سال", callback_data=f"psy:{post_id}"),
+        ],
+        [
+            ib("🕐 ساعت", callback_data=f"psh:{post_id}"),
+            ib("🕛 دقیقه", callback_data=f"psn:{post_id}"),
+            ib("✏️ دقیقه دلخواه", callback_data=f"psu:{post_id}"),
+        ],
+        [
+            ib("📌 زمان‌بندی موقت", callback_data=f"psa:{post_id}", style="success"),
+            ib("🏁 زمان‌بندی نهایی", callback_data=f"psb:{post_id}", style="success"),
+        ],
+        [
+            ib("🗑 پاک کردن زمان‌بندی", callback_data=f"psc:{post_id}", style="danger"),
+            ib("🔙 بازگشت", callback_data=f"pd:{post_id}"),
+        ],
+    ]
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def build_schedule_month_view(
+    post: Dict[str, Any],
+    draft: Dict[str, int],
+) -> Tuple[str, InlineKeyboardMarkup]:
+    post_id = int(post["id"])
+    lines = [
+        "📅 <b>انتخاب ماه</b>",
+        SEP,
+        f"🎬 {esc(post_title(post))}",
+        "",
+        f"🗓 ماه انتخابی: <b>{month_name_fa(draft['month'])} ({_to_fa(draft['month'])})</b>",
+        "روی ماه موردنظر بزن:",
+    ]
     rows: List[List[Any]] = []
     current: List[Any] = []
     for month in range(1, 13):
+        mark = "✓ " if month == int(draft["month"]) else ""
         current.append(
             ib(
-                f"{MONTH_NAMES_FA[month - 1]} ({month})",
-                callback_data=f"pm:{post_id}:{now.year}:{month}",
+                f"{mark}{month_name_fa(month)}",
+                callback_data=f"psm:{post_id}:{month}",
                 style="primary",
             )
         )
@@ -512,76 +592,31 @@ def build_schedule_month_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboard
             current = []
     if current:
         rows.append(current)
-
-    rows.append([ib("🔙 بازگشت", callback_data=f"pd:{post_id}")])
-    return "\n".join(lines), InlineKeyboardMarkup(rows)
-
-
-def build_schedule_day_view(
-    post: Dict[str, Any], year: int, month: int
-) -> Tuple[str, InlineKeyboardMarkup]:
-    post_id = int(post["id"])
-    import calendar
-
-    max_days = calendar.monthrange(year, month)[1]
-    lines = [
-        "📅 <b>انتخاب روز</b>",
-        SEP,
-        f"🎬 {esc(post_title(post))}",
-        "",
-        f"🗓 {MONTH_NAMES_FA[month - 1]} {year} — {max_days} روز",
-        "📅 عدد روز را انتخاب کن:",
-    ]
-
-    rows: List[List[Any]] = []
-    current: List[Any] = []
-    for day in range(1, max_days + 1):
-        current.append(
-            ib(
-                str(day),
-                callback_data=f"pdy:{post_id}:{year}:{month}:{day}",
-                style="primary",
-            )
-        )
-        if len(current) == 7:
-            rows.append(current)
-            current = []
-    if current:
-        rows.append(current)
-
-    # جابه‌جایی ماه
-    prev_year, prev_month = (year - 1, 12) if month == 1 else (year, month - 1)
-    next_year, next_month = (year + 1, 1) if month == 12 else (year, month + 1)
-    rows.append(
-        [
-            ib("◀️ ماه قبل", callback_data=f"pm:{post_id}:{prev_year}:{prev_month}"),
-            ib("ماه بعد ▶️", callback_data=f"pm:{post_id}:{next_year}:{next_month}"),
-        ]
-    )
     rows.append([ib("🔙 بازگشت", callback_data=f"ps:{post_id}")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
 def build_schedule_hour_view(
-    post: Dict[str, Any], year: int, month: int, day: int
+    post: Dict[str, Any],
+    draft: Dict[str, int],
 ) -> Tuple[str, InlineKeyboardMarkup]:
     post_id = int(post["id"])
     lines = [
-        "🕐 <b>انتخاب ساعت</b>",
+        "🕐 <b>انتخاب ساعت (تهران)</b>",
         SEP,
         f"🎬 {esc(post_title(post))}",
         "",
-        f"📅 {MONTH_NAMES_FA[month - 1]} {day}، {year}",
+        f"📅 {_draft_text(draft)}",
         "ساعت را انتخاب کن:",
     ]
-
     rows: List[List[Any]] = []
     current: List[Any] = []
     for hour in range(24):
+        mark = "✓ " if hour == int(draft["hour"]) else ""
         current.append(
             ib(
-                f"{hour:02d}",
-                callback_data=f"phr:{post_id}:{year}:{month}:{day}:{hour}",
+                f"{mark}{hour:02d}",
+                callback_data=f"psh:{post_id}:{hour}",
                 style="primary",
             )
         )
@@ -590,92 +625,138 @@ def build_schedule_hour_view(
             current = []
     if current:
         rows.append(current)
-
-    rows.append([ib("🔙 بازگشت", callback_data=f"pdy:{post_id}:{year}:{month}:{day}")])
+    rows.append([ib("🔙 بازگشت", callback_data=f"ps:{post_id}")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
 def build_schedule_minute_view(
-    post: Dict[str, Any], year: int, month: int, day: int, hour: int
+    post: Dict[str, Any],
+    draft: Dict[str, int],
 ) -> Tuple[str, InlineKeyboardMarkup]:
     post_id = int(post["id"])
     lines = [
-        "🕐 <b>انتخاب دقیقه</b>",
+        "🕛 <b>انتخاب دقیقه</b>",
         SEP,
         f"🎬 {esc(post_title(post))}",
         "",
-        f"📅 {MONTH_NAMES_FA[month - 1]} {day}، {year} — ساعت <b>{hour:02d}</b>",
+        f"📅 {_draft_text(draft)}",
         Msg.SCHED_MINUTE_PROMPT,
     ]
-
-    rows: List[List[Any]] = []
-    current: List[Any] = []
+    row: List[Any] = []
     for minute in (0, 15, 30, 45):
-        current.append(
+        mark = "✓ " if minute == int(draft["minute"]) else ""
+        row.append(
             ib(
-                f"{minute:02d}",
-                callback_data=f"pmn:{post_id}:{year}:{month}:{day}:{hour}:{minute}",
+                f"{mark}{minute:02d}",
+                callback_data=f"psn:{post_id}:{minute}",
                 style="primary",
             )
         )
-    current.append(
-        ib(
-            "✏️ دلخواه",
-            callback_data=f"pcu:{post_id}:{year}:{month}:{day}:{hour}",
-            style="success",
-        )
-    )
-    rows.append(current)
-    rows.append([ib("🔙 بازگشت", callback_data=f"phr:{post_id}:{year}:{month}:{day}:{hour}")])
+    rows = [row, [ib("🔙 بازگشت", callback_data=f"ps:{post_id}")]]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def build_schedule_prompt_view(
+    post: Dict[str, Any],
+    draft: Dict[str, int],
+    kind: str,
+) -> Tuple[str, InlineKeyboardMarkup]:
+    """صفحهٔ ورودی عددی (روز / سال / دقیقه دلخواه) داخل همان پیام پنل."""
+    if kind == "day":
+        max_days = days_in_month(draft["year"], draft["month"])
+        text = (
+            f"📆 <b>روز را وارد کن</b>\n\n"
+            f"🗓 {month_name_fa(draft['month'])} {_to_fa(draft['year'])} — حداکثر {_to_fa(max_days)} روز\n"
+            f"عدد روز (۱ تا {_to_fa(max_days)}) را بفرست:"
+        )
+    elif kind == "year":
+        now = now_tehran()
+        text = (
+            f"📅 <b>سال را وارد کن</b>\n\n"
+            f"سال میلادی (از {_to_fa(now.year)} تا ۲۱۰۰) را بفرست:"
+        )
+    else:
+        text = Msg.SCHED_MINUTE_PROMPT
+    rows = [[ib("❌ انصراف", callback_data="flow:cancel", style="danger")]]
+    return text, InlineKeyboardMarkup(rows)
 
 
 # ---------------------------------------------------------------------------
 #  دکمه‌ها
 # ---------------------------------------------------------------------------
+def _btn_key(item: Dict[str, Any], index: int) -> str:
+    """کلید دکمه در callback: شناسهٔ پایدار (uid) اگر موجود باشد، وگرنه ایندکس."""
+    uid = str(item.get("uid") or "").strip()
+    return uid if uid else str(index)
+
+
 def build_buttons_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboardMarkup]:
+    """پنل دکمه‌ها (به سبک POPIC): چیدمان دکمه‌ها دقیقاً مثل خود پست نمایش داده می‌شود."""
     post_id = int(post["id"])
     buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
 
-    lines = [f"🔘 <b>{Msg.BTN_TITLE}</b>", SEP]
+    lines = [f"<b>{Msg.BTN_TITLE}</b>", SEP]
+    lines.append(f"🎬 {esc(post_title(post))}")
+    lines.append("")
     lines.append(f"• تعداد دکمه‌ها: <b>{len(buttons)} از {MAX_BUTTONS}</b>")
 
     if not buttons:
         lines.append("")
         lines.append(Msg.BTN_EMPTY)
+        lines.append("با «➕ افزودن دکمه» دکمهٔ لینک‌دار، پاپ‌آپ یا کپی متن بساز.")
     else:
+        rows_layout = group_buttons_by_row(buttons)
+        lines.append(f"• تعداد ردیف‌ها: <b>{len(rows_layout)}</b>")
         lines.append("")
         lines.append("📐 <b>چیدمان فعلی:</b>")
-        for row_index, row_items in enumerate(group_buttons_by_row(buttons), start=1):
+        for row_index, row_items in enumerate(rows_layout, start=1):
             chips = []
             for _, item in row_items:
                 style_icon = STYLE_ICONS.get(item.get("style"), "⚪")
                 type_icon = TYPE_ICONS.get(item.get("type"), "🔗")
                 chips.append(f"[{style_icon} {type_icon} {esc(item['text'])}]")
             lines.append(f"ردیف {row_index}: " + "  ".join(chips))
+        lines.append("")
+        lines.append("💡 روی هر دکمه بزن تا رنگ، جایگاه، متن یا مقدار آن را تنظیم کنی.")
 
     rows: List[List[Any]] = []
-    for index, item in enumerate(buttons):
-        style_icon = STYLE_ICONS.get(item.get("style"), "⚪")
-        type_icon = TYPE_ICONS.get(item.get("type"), "🔗")
-        rows.append(
-            [
+    for row_items in group_buttons_by_row(buttons):
+        keyboard_row: List[Any] = []
+        for index, item in row_items:
+            style_icon = STYLE_ICONS.get(item.get("style"), "⚪")
+            type_icon = TYPE_ICONS.get(item.get("type"), "🔗")
+            label = item["text"]
+            if len(label) > 18:
+                label = label[:17] + "…"
+            keyboard_row.append(
                 ib(
-                    f"{style_icon} {type_icon} {_truncate(item['text'], 40)}",
-                    callback_data=f"pbi:{post_id}:{index}",
-                    style="primary",
+                    f"{style_icon}{type_icon} {label}",
+                    callback_data=f"pbi:{post_id}:{_btn_key(item, index)}",
+                    style=item.get("style"),
                 )
-            ]
-        )
+            )
+        rows.append(keyboard_row)
 
-    rows.append(
-        [
-            ib("🔗 دکمه لینکدار", callback_data=f"pbt:{post_id}:url"),
-            ib("💬 پاپ‌آپ", callback_data=f"pbt:{post_id}:popup"),
-            ib("📋 کپی متن", callback_data=f"pbt:{post_id}:copy"),
-        ]
-    )
+    rows.append([ib("➕ افزودن دکمه", callback_data=f"pbt:{post_id}", style="success")])
     rows.append([ib("🔙 بازگشت", callback_data=f"pd:{post_id}")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def build_button_type_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboardMarkup]:
+    post_id = int(post["id"])
+    lines = [
+        "🔘 <b>نوع دکمه جدید</b>",
+        SEP,
+        f"🎬 {esc(post_title(post))}",
+        "",
+        Msg.BTN_TYPE_PROMPT,
+    ]
+    rows = [
+        [ib("🔗 لینک‌دار (URL)", callback_data=f"pbt:{post_id}:url", style="primary")],
+        [ib("💬 پاپ‌آپ (نمایشی)", callback_data=f"pbt:{post_id}:popup", style="primary")],
+        [ib("📋 کپی متن", callback_data=f"pbt:{post_id}:copy", style="primary")],
+        [ib("🔙 بازگشت", callback_data=f"pb:{post_id}")],
+    ]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
@@ -693,7 +774,7 @@ def build_button_inspector_view(
     btn_type = item.get("type", "url")
 
     lines = [
-        f"🔘 <b>دکمه {index + 1}</b> — {TYPE_LABELS.get(btn_type, btn_type)}",
+        f"🎛 <b>دکمه {index + 1}</b> — {TYPE_LABELS.get(btn_type, btn_type)}",
         SEP,
         f"🏷 متن: <b>{esc(item['text'])}</b>",
     ]
@@ -707,37 +788,48 @@ def build_button_inspector_view(
 
     lines.append(f"🎨 رنگ: {STYLE_LABELS.get(item.get('style'), '—')}")
     lines.append(f"📐 جایگاه: ردیف {row_num} — ستون {col_num} از {row_len}")
+    lines.append("")
+    lines.append("از گزینه‌های زیر رنگ، جایگاه یا محتوای این دکمه را عوض کن:")
 
-    rows: List[List[Any]] = []
-    rows.append(
+    key = _btn_key(item, index)
+    current_style = item.get("style")
+    color_row: List[Any] = []
+    for token, style_value, label in (
+        ("none", None, "⚪ شفاف"),
+        ("primary", "primary", "🔵 آبی"),
+        ("success", "success", "🟢 سبز"),
+        ("danger", "danger", "🔴 قرمز"),
+    ):
+        mark = "✓ " if current_style == style_value else ""
+        color_row.append(
+            ib(
+                f"{mark}{label}",
+                callback_data=f"pbs:{post_id}:{key}:{token}",
+                style=style_value,
+            )
+        )
+
+    move_row: List[Any] = [
+        ib("⬆️ ردیف بالا", callback_data=f"pbm:{post_id}:{key}:up"),
+        ib("⬇️ ردیف پایین", callback_data=f"pbm:{post_id}:{key}:down"),
+        ib("⬅️ چپ", callback_data=f"pbm:{post_id}:{key}:left"),
+        ib("➡️ راست", callback_data=f"pbm:{post_id}:{key}:right"),
+    ]
+    if row_len > 1:
+        move_row.append(ib("➖ ردیف جدا", callback_data=f"pbm:{post_id}:{key}:new_row"))
+
+    rows: List[List[Any]] = [
+        color_row,
+        move_row,
         [
-            ib("✏️ ویرایش متن", callback_data=f"pbe:{post_id}:{index}"),
-            ib("✏️ ویرایش مقدار", callback_data=f"pbv:{post_id}:{index}"),
-        ]
-    )
-    rows.append(
+            ib("✏️ تغییر متن", callback_data=f"pbe:{post_id}:{key}"),
+            ib("🔀 تغییر مقدار", callback_data=f"pbv:{post_id}:{key}"),
+        ],
         [
-            ib("🔵 آبی", callback_data=f"pbs:{post_id}:{index}:primary"),
-            ib("🟢 سبز", callback_data=f"pbs:{post_id}:{index}:success"),
-            ib("🔴 قرمز", callback_data=f"pbs:{post_id}:{index}:danger"),
-            ib("⚪ پیش‌فرض", callback_data=f"pbs:{post_id}:{index}:none"),
-        ]
-    )
-    rows.append(
-        [
-            ib("⬆️", callback_data=f"pbm:{post_id}:{index}:up"),
-            ib("⬇️", callback_data=f"pbm:{post_id}:{index}:down"),
-            ib("⬅️", callback_data=f"pbm:{post_id}:{index}:left"),
-            ib("➡️", callback_data=f"pbm:{post_id}:{index}:right"),
-            ib("🆕 ردیف", callback_data=f"pbm:{post_id}:{index}:new_row"),
-        ]
-    )
-    rows.append(
-        [
-            ib("🗑 حذف دکمه", callback_data=f"pbd:{post_id}:{index}", style="danger"),
+            ib("🗑 حذف دکمه", callback_data=f"pbd:{post_id}:{key}", style="danger"),
             ib("🔙 بازگشت", callback_data=f"pb:{post_id}"),
-        ]
-    )
+        ],
+    ]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
@@ -745,30 +837,35 @@ def build_button_inspector_view(
 #  عکس / پیش‌نمایش
 # ---------------------------------------------------------------------------
 def build_image_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboardMarkup]:
+    """پنل عکس/پیش‌نمایش (به سبک POPIC): کپی از چنل تست، آپلود عکس، لینک، بدون عکس."""
     post_id = int(post["id"])
     media_type = post.get("media_type") or MEDIA_COPY
     photo_url = post.get("photo_url") or ""
+    has_photo = bool((post.get("photo_file_id") or "").strip())
 
-    lines = [f"🖼 <b>{Msg.IMG_TITLE}</b>", SEP]
+    lines = [f"<b>{Msg.IMG_TITLE}</b>", SEP]
+    lines.append(f"🎬 {esc(post_title(post))}")
+    lines.append("")
     lines.append(f"حالت فعلی: <b>{MEDIA_LABELS.get(media_type, media_type)}</b>")
     if photo_url:
         lines.append(f"🔗 لینک عکس: {esc(photo_url)}")
+    if has_photo:
+        lines.append("📷 عکس آپلودشده: <b>موجود</b>")
     lines.append("")
-    lines.append("• 📋 کپی از چنل تست: پیام چنل تست در لحظهٔ انتشار کپی می‌شود")
-    lines.append("• 🔗 پیش‌نمایش لینک: متن + پیش‌نمایش عکس از لینک کانال عمومی")
-    lines.append("• 📷 عکس مستقیم: عکس روی پیام (کپشن حداکثر ۱۰۲۴ کاراکتر)")
-    lines.append("• 🚫 بدون عکس: متن ساده بدون پیش‌نمایش")
+    lines.append("• 📋 <b>کپی از چنل تست</b>: پیام چنل تست در لحظهٔ انتشار کپی می‌شود")
+    lines.append("• 📷 <b>آپلود عکس</b>: عکس را همین‌جا در پی‌وی بفرست (کپشن تا ۱۰۲۴ کاراکتر)")
+    lines.append("• 🔗 <b>لینک عکس</b>: پیش‌نمایش عکس از لینک کانال عمومی")
+    lines.append("• 🚫 <b>بدون عکس</b>: متن ساده بدون پیش‌نمایش")
 
     rows: List[List[Any]] = [
         [
             ib("📋 کپی از چنل تست", callback_data=f"pim:{post_id}:{MEDIA_COPY}"),
-            ib("🔗 پیش‌نمایش لینک", callback_data=f"pim:{post_id}:{MEDIA_LINK}"),
+            ib("📷 آپلود عکس", callback_data=f"pia:{post_id}:photo"),
         ],
         [
-            ib("📷 عکس مستقیم", callback_data=f"pim:{post_id}:{MEDIA_PHOTO}"),
+            ib("🔗 لینک عکس", callback_data=f"pia:{post_id}:link"),
             ib("🚫 بدون عکس", callback_data=f"pim:{post_id}:{MEDIA_NONE}"),
         ],
-        [ib("🔗 ثبت لینک عکس", callback_data=f"pia:{post_id}", style="success")],
         [ib("🔙 بازگشت", callback_data=f"pd:{post_id}")],
     ]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
@@ -971,22 +1068,41 @@ def build_settings_api_view() -> Tuple[str, InlineKeyboardMarkup]:
 #  صفحه‌های تأیید و نتیجهٔ زمان‌بندی
 # ---------------------------------------------------------------------------
 def build_schedule_done_view(post: Dict[str, Any]) -> Tuple[str, InlineKeyboardMarkup]:
+    """نتیجهٔ ثبت زمانبندی: موقت یا نهایی (هر دو در همان پیام پنل نمایش داده می‌شوند)."""
     post_id = int(post["id"])
+    confirmed = bool(post.get("confirmed_at")) and post.get("status") != "tentative"
+    if confirmed:
+        title = "🏁 زمانبندی نهایی ثبت شد"
+        note = (
+            "پست در زمان مقرر در چنل اصلی منتشر می‌شود. "
+            "تا آن لحظه می‌توانی زمان، دکمه‌ها و عکس را تغییر دهی."
+        )
+        rows = [
+            [
+                ib("📅 تغییر زمان", callback_data=f"ps:{post_id}"),
+                ib("🗂 مدیریت پست", callback_data=f"pd:{post_id}"),
+            ],
+        ]
+    else:
+        title = "📌 زمانبندی موقت ثبت شد"
+        note = (
+            "⚠️ این زمان «موقت» است؛ تا «تأیید نهایی انتشار» را نزنی پستی در چنل اصلی ارسال نمی‌شود."
+        )
+        rows = [
+            [ib("✅ تأیید نهایی انتشار", callback_data=f"pcf:{post_id}")],
+            [
+                ib("📅 تغییر زمان", callback_data=f"ps:{post_id}"),
+                ib("🗂 مدیریت پست", callback_data=f"pd:{post_id}"),
+            ],
+        ]
     lines = [
-        "✅ <b>زمان موقت ثبت شد</b>",
+        f"✅ <b>{title}</b>",
         SEP,
         f"🎬 {esc(post_title(post))}",
         f"🕐 زمان: <b>{_when_text(post)}</b>",
         f"🆔 شناسه: <code>{esc(_post_code(post))}</code>",
         "",
-        "⚠️ این زمان «موقت» است؛ تا «تأیید نهایی انتشار» را نزنی پستی در چنل اصلی ارسال نمی‌شود.",
-    ]
-    rows = [
-        [ib("✅ تأیید نهایی انتشار", callback_data=f"pcf:{post_id}")],
-        [
-            ib("📅 تغییر زمان", callback_data=f"ps:{post_id}"),
-            ib("🗂 مدیریت پست", callback_data=f"pd:{post_id}"),
-        ],
+        note,
     ]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 

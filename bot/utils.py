@@ -135,9 +135,10 @@ def _gregorian_to_jalali(gy: int, gm: int, gd: int) -> Tuple[int, int, int]:
 
 
 def fmt_tehran(value: Any, with_gregorian: bool = False) -> str:
-    """مقدار UTC را به تاریخ شمسی + ساعت تهران تبدیل می‌کند.
+    """مقدار UTC را به «تاریخ میلادی + ساعت تهران» تبدیل می‌کند.
 
-    خروجی نمونه: «۱۴۰۵/۱۰/۰۷ — ۱۱:۰۰» (ارقام فارسی برای نمایش زیباتر).
+    طبق تصمیم کاربر: فقط ساعت به وقت تهران است؛ تاریخ (سال/ماه/روز) میلادی
+    نمایش داده می‌شود. خروجی نمونه: «۲۰۲۶/۱۲/۳۱ — ۱۸:۵۶».
     """
     local = tehran_from_utc(value) if isinstance(value, str) else None
     if local is None and isinstance(value, datetime):
@@ -148,15 +149,9 @@ def fmt_tehran(value: Any, with_gregorian: bool = False) -> str:
     if local is None:
         return "نامشخص"
 
-    jy, jm, jd = _gregorian_to_jalali(local.year, local.month, local.day)
-    # صفرگذاری قبل از فارسیسازی رقمها انجام میشود؛ وگرنه «۰» با «0» ترکیب میشود
-    text = (
-        f"{_to_fa_digits(jy)}/{_to_fa_digits(f'{jm:02d}')}/{_to_fa_digits(f'{jd:02d}')}"
-        f" — {_to_fa_digits(f'{local.hour:02d}')}:{_to_fa_digits(f'{local.minute:02d}')}"
-    )
-    if with_gregorian:
-        text += f"  ({local.year}/{local.month:02d}/{local.day:02d})"
-    return text
+    date_part = f"{local.year:04d}/{local.month:02d}/{local.day:02d}"
+    time_part = f"{local.hour:02d}:{local.minute:02d}"
+    return f"{_to_fa_digits(date_part)} — {_to_fa_digits(time_part)}"
 
 
 def _to_fa_digits(value: Any) -> str:

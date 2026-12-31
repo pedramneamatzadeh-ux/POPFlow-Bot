@@ -10,6 +10,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from telegram import InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from ..config import config
@@ -21,6 +22,7 @@ from ..constants import (
     MAX_POPUP_TEXT_LENGTH,
     MAX_POST_TEXT,
     MEDIA_LINK,
+    MEDIA_PHOTO,
     Msg,
 )
 from ..database import db
@@ -28,6 +30,7 @@ from ..keyboards import ib
 from .base import handle_unknown_text
 from ..services.buttons import (
     deserialize_buttons,
+    find_index_by_uid,
     next_free_row,
     normalize_button_item,
     normalize_buttons,
@@ -36,11 +39,10 @@ from ..services.buttons import (
 from ..services.post_flow import (
     create_post_from_message,
     notify_new_post,
-    set_tentative_time,
 )
-from ..services.pv import clear_flow, render_panel
+from ..services.pv import PV_PANEL_KEY, clear_flow, render_panel
+from ..services.sched import get_draft, set_draft
 from ..utils import (
-    TEHRAN_TZ,
     entities_dicts,
     entities_from_utf16,
     extract_forward_post_link,
@@ -54,7 +56,6 @@ from ..views import (
     build_image_view,
     build_meta_view,
     build_posts_list_view,
-    build_schedule_done_view,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,68 +70,151 @@ def _prompt_cancel_markup() -> InlineKeyboardMarkup:
 
 
 async def _send(context: ContextTypes.DEFAULT_TYPE, chat_id: int, text: str) -> None:
+    """پیام خطا/راهنما را داخل همان پیام پنل نشان می‌دهد (نه پیام تازه)."""
+    markup = _prompt_cancel_markup()
+    panel_id = context.user_data.get(PV_PANEL_KEY)
+    if panel_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=int(panel_id),
+                text=text,
+                parse_mode="HTML",
+                reply_markup=markup,
+            )
+            return
+        except BadRequest as exc:
+            if "not modified" in str(exc).lower():
+                return
+            logger.debug("ویرایش پیام پنل ناموفق بود: %s", exc)
+        except TelegramError as exc:
+            logger.debug("ویرایش پیام پنل ناموفق بود: %s", exc)
+
     await context.bot.send_message(
         chat_id=chat_id,
         text=text,
         parse_mode="HTML",
-        reply_markup=_prompt_cancel_markup(),
+        reply_markup=markup,
     )
+
+
+async def _discard_input(update: Update) -> None:
+    """پیام ورودی ادمین (متن/عکسی که برای جریان فرستاده) را پاک می‌کند.
+
+    پنل همیشه در همان پیام قبلی ویرایش می‌شود، پس ورودی ادمین دیگر لازم نیست
+    و فقط پی‌وی را شلوغ می‌کند. خطا نادیده گرفته می‌شود (مثلاً پیام قدیمی).
+    """
+    message = update.effective_message
+    if message is None:
+        return
+    try:
+        await message.delete()
+    except (BadRequest, TelegramError):
+        logger.debug("حذف پیام ورودی ناموفق بود", exc_info=True)
+
+
+def _flow_button_index(post: Dict[str, Any], flow: Dict[str, Any]) -> Optional[int]:
+    """اندیس دکمهٔ جریان را با شناسهٔ پایدار (uid) پیدا می‌کند تا بعد از جابه‌جایی
+    دکمهٔ اشتباه ویرایش نشود."""
+    index = flow.get("index")
+    uid = flow.get("uid")
+    if uid:
+        buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
+        found = find_index_by_uid(buttons, str(uid))
+        if found >= 0:
+            return found
+    return index if isinstance(index, int) else None
 
 
 def _update_buttons(post_id: int, buttons) -> None:
     db.update_post(post_id, buttons_json=serialize_buttons(buttons))
 
 
-async def _handle_minute(
+async def _render_schedule_panel(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    post_id: int,
+    message: str = "",
+) -> None:
+    from ..views import build_schedule_panel_view
+
+    post = db.get_post(int(post_id))
+    if not post:
+        return
+    draft = get_draft(context, int(post_id))
+    text, markup = build_schedule_panel_view(
+        post, draft, existing_iso=post.get("tentative_at") or "", message=message
+    )
+    await render_panel(context, chat_id, text, markup)
+
+
+async def _handle_sched_day(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     flow: Dict[str, Any],
     text: str,
 ) -> None:
-    normalized = normalize_digits(text.strip())
-    if not normalized.isdigit() or not (0 <= int(normalized) <= 59):
-        await _send(context, update.effective_chat.id, Msg.SCHED_MINUTE_INVALID)
-        return
+    post_id = int(flow["post_id"])
+    draft = get_draft(context, post_id)
+    raw = normalize_digits(text.strip())
+    from ..services.sched import days_in_month
 
-    minute = int(normalized)
-    from datetime import datetime
-
-    from ..services.slots import validate_future_schedule
-
-    year, month, day, hour = (
-        int(flow["year"]), int(flow["month"]),
-        int(flow["day"]), int(flow["hour"]),
-    )
-    ok, error = validate_future_schedule(year, month, day, hour, minute)
-    if not ok:
-        clear_flow(context)
-        await _send(context, update.effective_chat.id, error)
-        return
-
-    local_dt = datetime(year, month, day, hour, minute, tzinfo=TEHRAN_TZ)
-    clash = db.post_at_slot(
-        local_dt.strftime("%Y-%m-%d"),
-        local_dt.strftime("%H:%M"),
-        exclude_post_id=int(flow["post_id"]),
-    )
-    if clash:
+    max_days = days_in_month(draft["year"], draft["month"])
+    if not raw.isdigit() or not (1 <= int(raw) <= max_days):
         await _send(
             context,
             update.effective_chat.id,
-            Msg.SCHED_SLOT_TAKEN.format(code=clash.get("code") or "—"),
+            f"❌ روز نامعتبر است؛ عددی بین ۱ تا {max_days} بفرست.",
         )
         return
 
-    await set_tentative_time(context, int(flow["post_id"]), local_dt)
+    set_draft(context, post_id, day=int(raw))
     clear_flow(context)
+    await _discard_input(update)
+    await _render_schedule_panel(context, update.effective_chat.id, post_id)
 
-    post = db.get_post(int(flow["post_id"]))
-    if post:
-        text_view, markup = build_schedule_done_view(post)
-        await render_panel(
-            context, update.effective_chat.id, text_view, markup
+
+async def _handle_sched_year(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    flow: Dict[str, Any],
+    text: str,
+) -> None:
+    post_id = int(flow["post_id"])
+    raw = normalize_digits(text.strip())
+    from ..utils import now_tehran
+
+    min_year = now_tehran().year
+    if not raw.isdigit() or not (min_year <= int(raw) <= 2100):
+        await _send(
+            context,
+            update.effective_chat.id,
+            f"❌ سال نامعتبر است؛ عددی بین {min_year} تا 2100 بفرست.",
         )
-    await _send(context, update.effective_chat.id, Msg.POST_CODE_SET)
+        return
+
+    set_draft(context, post_id, year=int(raw))
+    clear_flow(context)
+    await _discard_input(update)
+    await _render_schedule_panel(context, update.effective_chat.id, post_id)
+
+
+async def _handle_sched_minute(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    flow: Dict[str, Any],
+    text: str,
+) -> None:
+    post_id = int(flow["post_id"])
+    raw = normalize_digits(text.strip())
+    if not raw.isdigit() or not (0 <= int(raw) <= 59):
+        await _send(context, update.effective_chat.id, Msg.SCHED_MINUTE_INVALID)
+        return
+
+    set_draft(context, post_id, minute=int(raw))
+    clear_flow(context)
+    await _discard_input(update)
+    await _render_schedule_panel(context, update.effective_chat.id, post_id)
 
 
 async def _handle_btn_text(
@@ -156,7 +240,7 @@ async def _handle_btn_text(
         return
 
     buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
-    index = flow.get("index")
+    index = _flow_button_index(post, flow)
 
     if index is None:
         # دکمهٔ تازه: فعلاً متن را نگه می‌داریم و مقدار (لینک/پاپ‌آپ/کپی) را می‌پرسیم
@@ -174,6 +258,7 @@ async def _handle_btn_text(
             prompt = Msg.BTN_POPUP_PROMPT.format(label=value, max=MAX_POPUP_TEXT_LENGTH)
         else:
             prompt = Msg.BTN_COPY_PROMPT.format(label=value, max=MAX_COPY_TEXT_LENGTH)
+        await _discard_input(update)
         await _send(context, update.effective_chat.id, prompt)
         return
 
@@ -185,12 +270,12 @@ async def _handle_btn_text(
     buttons[index]["text"] = value
     _update_buttons(post_id, buttons)
     clear_flow(context)
+    await _discard_input(update)
 
     post = db.get_post(post_id)
     if post:
         text_view, markup = build_button_inspector_view(post, index)
         await render_panel(context, update.effective_chat.id, text_view, markup)
-    await _send(context, update.effective_chat.id, Msg.BTN_SAVED)
 
 
 async def _handle_btn_value(
@@ -208,7 +293,7 @@ async def _handle_btn_value(
         return
 
     btn_type = flow.get("btn_type")
-    index = flow.get("index")
+    index = _flow_button_index(post, flow)
 
     if index is None:
         buttons = normalize_buttons(deserialize_buttons(post.get("buttons_json")))
@@ -299,12 +384,39 @@ async def _handle_btn_value(
 
     _update_buttons(post_id, buttons)
     clear_flow(context)
+    await _discard_input(update)
 
     post = db.get_post(post_id)
     if post:
         text_view, markup = build_buttons_view(post)
         await render_panel(context, update.effective_chat.id, text_view, markup)
-    await _send(context, update.effective_chat.id, Msg.BTN_SAVED)
+
+
+async def _handle_image_photo(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    flow: Dict[str, Any],
+) -> None:
+    message = update.effective_message
+    photos = getattr(message, "photo", None)
+    if not photos:
+        await _send(context, update.effective_chat.id, Msg.IMG_PHOTO_INVALID)
+        return
+
+    post_id = int(flow["post_id"])
+    try:
+        file_id = photos[-1].file_id
+    except (AttributeError, IndexError, TypeError):
+        await _send(context, update.effective_chat.id, Msg.IMG_PHOTO_INVALID)
+        return
+
+    db.update_post(post_id, media_type=MEDIA_PHOTO, photo_file_id=file_id, photo_url="")
+    clear_flow(context)
+    await _discard_input(update)
+    post = db.get_post(post_id)
+    if post:
+        text_view, markup = build_image_view(post)
+        await render_panel(context, update.effective_chat.id, text_view, markup)
 
 
 async def _handle_image_link(
@@ -343,12 +455,12 @@ async def _handle_image_link(
 
     db.update_post(post_id, photo_url=link, media_type=MEDIA_LINK)
     clear_flow(context)
+    await _discard_input(update)
 
     post = db.get_post(post_id)
     if post:
         text_view, markup = build_image_view(post)
         await render_panel(context, update.effective_chat.id, text_view, markup)
-    await _send(context, update.effective_chat.id, Msg.IMG_SAVED)
 
 
 async def _handle_meta_edit(
@@ -370,12 +482,12 @@ async def _handle_meta_edit(
 
     db.update_post(post_id, meta_status="edited", **{field: value})
     clear_flow(context)
+    await _discard_input(update)
 
     post = db.get_post(post_id)
     if post:
         text_view, markup = build_meta_view(post, edit_mode=True)
         await render_panel(context, update.effective_chat.id, text_view, markup)
-    await _send(context, update.effective_chat.id, Msg.META_UPDATED)
 
 
 async def _handle_manual_post(
@@ -439,7 +551,6 @@ async def _handle_manual_post(
     total = db.count_posts("all")
     text_view, markup = build_posts_list_view(posts, 0, total, "all")
     await render_panel(context, chat_id, text_view, markup)
-    await _send(context, chat_id, Msg.MANUAL_SAVED)
 
 
 # ---------------------------------------------------------------------------
@@ -455,15 +566,27 @@ async def handle_text_input(
 
     flow = context.user_data.get("flow")
     if not flow:
-        # متن بی‌ربط در پی‌وی: فقط منوی اصلی را نشان بده (مثل ربات آپلودر)
+        # متن بی‌ربط در پی‌وی: نادیده گرفته می‌شود (بدون پیام اضافی)
         await handle_unknown_text(update, context)
         return
 
     kind = flow.get("kind")
     text = (message.text or "").strip()
 
-    if kind == "minute":
-        await _handle_minute(update, context, flow, text)
+    if kind == "sched_day":
+        await _handle_sched_day(update, context, flow, text)
+        return
+
+    if kind == "sched_year":
+        await _handle_sched_year(update, context, flow, text)
+        return
+
+    if kind == "sched_minute":
+        await _handle_sched_minute(update, context, flow, text)
+        return
+
+    if kind == "image_photo":
+        await _handle_image_photo(update, context, flow)
         return
 
     if kind == "btn_text":

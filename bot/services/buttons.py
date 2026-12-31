@@ -14,6 +14,7 @@
 
 import json
 import logging
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from telegram import (
@@ -105,6 +106,13 @@ def normalize_button_item(
         "style": style,
         "row": row,
     }
+    uid = str(raw.get("uid") or "").strip()
+    if uid:
+        # هویت پایدار دکمه: بعد از جابه‌جایی هم همان دکمه شناخته می‌شود
+        item["uid"] = uid[:32]
+    if raw.get("_track"):
+        # نشانگر موقت برای پیدا کردن دکمهٔ جابه‌جاشده بعد از مرتب‌سازی
+        item["_track"] = True
 
     if btn_type == "url":
         url = str(raw.get("url") or "").strip()
@@ -165,8 +173,38 @@ def normalize_buttons(
     return result[:MAX_BUTTONS]
 
 
+def ensure_uids(buttons: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """به هر دکمه یک شناسهٔ پایدار می‌دهد (اگر نداشته باشد).
+
+    باگ قدیمی POPIC این بود که دکمه‌ها فقط با ایندکس لیست شناخته می‌شدند؛ بعد از
+    جابه‌جایی، ایندکس دکمهٔ اشتباه برای رنگ/ویرایش/حذف برمی‌گشت. با «uid» هر دکمه
+    هویت خودش را دارد، حتی وقتی جای آن در چیدمان عوض شود.
+    """
+    for item in buttons:
+        if not item.get("uid"):
+            item["uid"] = "u" + uuid.uuid4().hex[:10]
+    return buttons
+
+
+def find_index_by_uid(
+    buttons: List[Dict[str, Any]],
+    key: str,
+) -> int:
+    """اندیس دکمه را از روی کلید callback پیدا می‌کند (uid یا ایندکس)."""
+    key = str(key or "")
+    for index, item in enumerate(buttons):
+        if item.get("uid") and item["uid"] == key:
+            return index
+    if key.isdigit():
+        index = int(key)
+        if 0 <= index < len(buttons):
+            return index
+    return -1
+
+
 def serialize_buttons(buttons: Optional[List[Dict[str, Any]]]) -> str:
-    return json.dumps(normalize_buttons(buttons), ensure_ascii=False)
+    normalized = normalize_buttons(buttons)
+    return json.dumps(ensure_uids(normalized), ensure_ascii=False)
 
 
 def deserialize_buttons(raw_json: Optional[str]) -> List[Dict[str, Any]]:
@@ -242,20 +280,31 @@ def next_free_row(buttons: List[Dict[str, Any]]) -> int:
     return max(item["row"] for item in buttons) + 1
 
 
+def _track_index(buttons: List[Dict[str, Any]]) -> int:
+    for index, item in enumerate(buttons):
+        if item.pop("_track", False):
+            return index
+    return -1
+
+
 def move_button(
     buttons: List[Dict[str, Any]],
     index: int,
     direction: str,
-) -> List[Dict[str, Any]]:
-    """جابجایی دکمه: up/down (بین ردیف‌ها)، left/right (داخل ردیف)، new_row."""
+) -> Tuple[List[Dict[str, Any]], int]:
+    """جابجایی دکمه: up/down (بین ردیف‌ها)، left/right (داخل ردیف)، new_row.
+
+    خروجی: (فهرست جدید، ایندکس جدیدِ همان دکمه). ایندکس جدید مهم است چون بعد از
+    جابه‌جایی ترتیب لیست عوض می‌شود وگرنه دکمهٔ اشتباه رنگ/ویرایش می‌گیرد.
+    """
     normalized = normalize_buttons(buttons)
     if not (0 <= index < len(normalized)):
-        return normalized
+        return normalized, index
 
+    normalized[index]["_track"] = True
     item = normalized[index]
     rows = group_buttons_by_row(normalized)
 
-    # پیدا کردن ردیف و ستون فعلی
     current_row = 0
     current_col = 0
     for row_index, row_items in enumerate(rows):
@@ -266,34 +315,42 @@ def move_button(
                 break
 
     if direction == "new_row":
-        # دکمه را به انتهای ردیف بعد منتقل کن
-        new_row = len(rows)
-        item["row"] = new_row
-        return normalize_buttons(normalized)
+        item["row"] = len(rows)
+        return _finish(normalized)
 
     if direction in ("left", "right"):
         if not rows[current_row]:
-            return normalized
+            return _finish(normalized)
         target_col = current_col - 1 if direction == "left" else current_col + 1
         if not (0 <= target_col < len(rows[current_row])):
-            return normalized
+            return _finish(normalized)
         other_index = rows[current_row][target_col][0]
         normalized[index], normalized[other_index] = (
             normalized[other_index],
             normalized[index],
         )
-        return normalize_buttons(normalized)
+        return _finish(normalized)
 
     # up / down: جابه‌جایی بین ردیف‌ها
     target_row = current_row - 1 if direction == "up" else current_row + 1
     if not (0 <= target_row < len(rows)) or not rows[target_row]:
-        return normalized
+        return _finish(normalized)
     other_index = rows[target_row][min(current_col, len(rows[target_row]) - 1)][0]
     normalized[index]["row"], normalized[other_index]["row"] = (
         normalized[other_index]["row"],
         normalized[index]["row"],
     )
-    return normalize_buttons(normalized)
+    return _finish(normalized)
+
+
+def _finish(
+    normalized: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], int]:
+    moved = normalize_buttons(normalized)
+    new_index = _track_index(moved)
+    if new_index < 0:
+        new_index = 0
+    return moved, new_index
 
 
 def find_button_row_index(
