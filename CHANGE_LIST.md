@@ -151,12 +151,13 @@
   `RateLimiter`، `Cache-Control: no-store`؛ `build_server`.
 - `bot/api/cli.py` — `token-create`, `token-list`, `token-revoke`, `serve`.
 
-### و) تست‌ها (۱۰۱ تست، همه سبز)
-`tests/fakes.py` (فِیک‌های تلگرام: FakeUser/FakeChat/FakeMessage/FakeBot/FakeQuery/
+### و) تست‌ها (۱۳۸ تست، همه سبز)
+`tests/fakes.py` (فِیکهای تلگرام: FakeUser/FakeChat/FakeMessage/FakeBot/FakeQuery/
 FakeContext/make_update) +
-`test_fields` (۱۴) · `test_parse` (۹) · `test_buttons` (۱۰) · `test_db` (۱۴) ·
-`test_views` (۹) · `test_slots` (۶) · `test_flow` (۱۵) · `test_scheduler` (۴) ·
-`test_api` (۱۰) · `test_utils` (۱۰) · `test_panel` (۷) · `test_application` (۳) · `test_fields` (۲۳) · `test_parse` (۱۶) · `test_views` (۱۲) · `test_db` (۱۵) · `test_flow` (۲۲) → مجموع ۱۳۸. اجرا: `python3 tests/run_all.py`.
+`test_fields` (۲۳) · `test_parse` (۱۶) · `test_buttons` (۱۰) · `test_db` (۱۵) ·
+`test_views` (۱۲) · `test_slots` (۶) · `test_flow` (۲۲) · `test_scheduler` (۴) ·
+`test_api` (۱۰) · `test_utils` (۱۰) · `test_panel` (۷) · `test_application` (۳) → مجموع ۱۳۸.
+اجرا: `python3 tests/run_all.py`.
 
 ---
 
