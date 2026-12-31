@@ -220,6 +220,37 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(parse_label_line("🧧 خلاصه داستان ( کلیک کنید )")[0], "خلاصه داستان")
         self.assertEqual(parse_label_line("❗| این انیمه خشن است")[0], "هشدار")
 
+    def test_quote_stops_at_channel_footer(self):
+        text = (
+            "🧧 خلاصه داستان ( کلیک کنید )\n\n"
+            "🌸 @POPAnimes\n"
+            "🏷 #Tougen_Anki #توگن_آنکی\n"
+        )
+        quotes = [
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(format_post_entities(text), "blockquote")
+        ]
+        self.assertEqual(len(quotes), 1)
+        self.assertNotIn("POPAnimes", quotes[0])
+
+    def test_multiple_warning_lines_quoted_without_swallowing_footer(self):
+        text = (
+            "🧧 خلاصه داستان ( کلیک کنید )\n\n"
+            "❗| این انیمه حاوی صحنه‌های خشونت‌آمیز و آزاردهنده است.\n"
+            "⚠️ | قسمت پایانی نسخه‌ی ویژه و حدود 54 دقیقه است.\n\n"
+            "🌸 @POPAnimes\n"
+            "🏷 #T #ت\n"
+        )
+        quotes = [
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(format_post_entities(text), "blockquote")
+        ]
+        self.assertEqual(len(quotes), 3)
+        self.assertTrue(quotes[1].startswith("❗|"))
+        self.assertTrue(quotes[2].startswith("⚠️ |"))
+        self.assertNotIn("POPAnimes", quotes[2])
+        self.assertNotIn("#T", quotes[2])
+
     def test_preview_contains_markdown(self):
         preview = preview_formatted_text("📺 فصل: 2\n⭐ امتیاز: 8.6")
         self.assertIn("**2**", preview)

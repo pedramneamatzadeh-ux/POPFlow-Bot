@@ -137,6 +137,23 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,٫/]\d+)*")
 
 # نرمال‌سازی برچسب: حذف ایموجی/نمادهای ابتدا و انتها، یکسان‌سازی فاصله‌ها
 _EDGE_JUNK_RE = re.compile(r"^[^\w\u0600-\u06FF]+|[^\w\u0600-\u06FF]+$", re.UNICODE)
+# خطهایی که بلوک نقل‌قول را قطع می‌کنند: امضای کانال، هشتگها، باکس دانلود، خط جداکننده
+_QUOTE_STOP_PREFIXES = ("🌸", "🏷", "📥", "🚩", "📦", "🎞️", "🎞", "🎬")
+_SEPARATOR_CHARS = set("-–—―━─﹘﹣－_ـ")
+
+
+def is_quote_stop(line: str) -> bool:
+    """آیا این خط پایان بلوک نقل‌قول است؟ (امضا/هشتگ/باکس دانلود/جداکننده)"""
+    text = (line or "").strip()
+    if not text:
+        return False
+    if text.startswith(_QUOTE_STOP_PREFIXES):
+        return True
+    if len(text) >= 4 and all(ch in _SEPARATOR_CHARS for ch in text):
+        return True
+    return False
+
+
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
 
@@ -331,6 +348,8 @@ def format_post_entities(
             while next_index < len(lines):
                 next_text, _, next_end = lines[next_index]
                 if parse_label_line(next_text) is not None:
+                    break
+                if is_quote_stop(next_text):
                     break
                 if not next_text.strip():
                     if stop_at_blank:

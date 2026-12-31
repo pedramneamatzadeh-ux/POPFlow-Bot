@@ -136,6 +136,26 @@ class MetadataTests(unittest.TestCase):
         )
         self.assertEqual(meta["anime_name"], "Short Name")
 
+    def test_part_from_season_line(self):
+        meta = extract_metadata("🏵 فصل: 1 - پارت 2\n✨ تعداد قسمت: 13 + OVA")
+        self.assertEqual(meta["season"], "1")
+        self.assertEqual(meta["part"], "2")
+        self.assertEqual(meta["episodes"], "13")
+
+    def test_movie_season_line(self):
+        meta = extract_metadata("🏵 فصل: - سینمایی\n✨ تعداد قسمت: 1")
+        self.assertEqual(meta["season"], "سینمایی")
+        self.assertEqual(meta["episodes"], "1")
+
+    def test_summary_does_not_swallow_channel_footer(self):
+        text = (
+            "🧧 خلاصه داستان ( کلیک کنید )\n\n"
+            "🌸 @POPAnimes\n"
+            "🏷 #T #ت\n"
+        )
+        meta = extract_metadata(text)
+        self.assertEqual(meta["summary"], "")
+
     def test_has_any_metadata(self):
         self.assertTrue(has_any_metadata(extract_metadata(POST)))
         self.assertFalse(has_any_metadata(extract_metadata("سلام")))
