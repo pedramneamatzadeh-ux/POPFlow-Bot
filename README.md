@@ -89,6 +89,10 @@ cp .env.example .env      # و مقادیر واقعی را بگذارید
    - تغییر زمان روی پست تأییدشده، وضعیت را دوباره به `tentative` برمی‌گرداند
      (یعنی بعد از تغییر زمان باید دوباره تأیید نهایی بگیرد — عمدی، تا انتشار
      تصادفی رخ ندهد).
+   - اگر **متن پست در چنل تست بعد از تأیید نهایی ویرایش شود**، ربات تأیید را باطل
+     می‌کند، پست را به `tentative` برمی‌گرداند و در پی‌وی خبر می‌دهد (ویرایشِ
+     خودِ ربات که فقط entity اضافه می‌کند و متن را عوض نمی‌کند، این وضعیت را
+     ایجاد نمی‌کند).
 6. در لحظهٔ مقرر، اسکژولر (هر ۱۵ ثانیه) پست را **از چنل تست `copy_message` می‌کند**
    به چنل اصلی؛ چون کپی واقعیِ پیام است، بولد/نقل‌قول/لینک/entity و کپشن دست‌نخورده
    می‌ماند. بعدش `edit_message_reply_markup` دکمه‌ها را می‌نشاند. اگر کپی نشد، به
@@ -227,14 +231,14 @@ tests/                   unittest — بدون شبکه، با فِیک‌های
 ## تست‌ها
 
 ```bash
-.venv/bin/python tests/run_all.py          # همه (۸۸ تست)
+.venv/bin/python tests/run_all.py          # همه (۹۱ تست)
 .venv/bin/python tests/test_fields.py      # قالب‌بندی خودکار
 .venv/bin/python tests/test_parse.py       # استخراج متادیتا
 .venv/bin/python tests/test_buttons.py     # دکمه‌ها
 .venv/bin/python tests/test_db.py          # دیتابیس
 .venv/bin/python tests/test_views.py       # متن/کیبورد پنل‌ها
 .venv/bin/python tests/test_slots.py       # اسلات‌ها
-.venv/bin/python tests/test_flow.py        # جریان کامل چنل تست → پی‌وی → تأیید
+.venv/bin/python tests/test_flow.py        # جریان کامل چنل تست → پی‌وی → تأیید (۱۵ تست)
 .venv/bin/python tests/test_scheduler.py   # انتشار فقط برای پست‌های تأییدشده
 .venv/bin/python tests/test_api.py         # لایهٔ داده + HTTP سرور API
 ```

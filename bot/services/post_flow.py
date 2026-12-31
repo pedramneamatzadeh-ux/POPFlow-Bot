@@ -10,7 +10,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from ..config import config
-from ..constants import Msg
+from ..constants import Msg, STATUS_CONFIRMED
 from ..database import db
 from ..keyboards import ib
 from ..utils import (
@@ -362,11 +362,27 @@ async def handle_channel_edit(
     if not text.strip():
         return
 
+    text_changed = (post.get("text") or "").strip() != text.strip()
+
     db.update_post(
         post["id"],
         text=text,
         entities_json=json.dumps(entities, ensure_ascii=False),
     )
+
+    # اگر پست تأییدشده بود و متنش عوض شده، «تأیید نهایی» باطل می‌شود
+    # تا چیزی که منتشر می‌شود دقیقاً همان چیزی باشد که ادمین دیده و تأیید کرده.
+    if text_changed and post.get("status") == STATUS_CONFIRMED:
+        db.set_tentative(
+            post["id"],
+            post.get("tentative_at") or "",
+            post.get("slot_date") or "",
+            post.get("slot_time") or "",
+            post.get("code") or "",
+        )
+        await notify_admins(context.bot, Msg.POST_EDITED_AFTER_CONFIRM)
+        schedule_refresh(context.bot)
+        return
 
     # اگر ادمین متن را دوباره ویرایش کرده باشد، متادیتا را از نو استخراج کن
     # (اما اگر ادمین قبلاً در پی‌وی متادیتا را ویرایش/تأیید/رد کرده باشد،

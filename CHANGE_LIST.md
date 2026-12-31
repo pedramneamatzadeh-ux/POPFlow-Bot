@@ -12,7 +12,7 @@
 | 🔴 در حال بررسی | — |
 | 🟡 در انتظار تصمیم / جزئیات | ۱) ساختار پست چنل تست (فایل `.MD` مدل ۲) هنوز دریافت نشده — برچسب‌های `bot/services/fields.py` و `post_parse.py` بر اساس الگوی توصیف‌شده حدس زده شده‌اند؛ ۲) آیدی عددی چنل تست/اصلی/عکس در `.env` خالی است و باید پر شود |
 | ⚪ در صف اجرا | ۱) تست دستی روی تلگرام واقعی (چنل تست + چنل اصلی + ربات آپلودر)؛ ۲) هماهنگ‌سازی endpointهای API با Uploader-Bot-V2 (نام/شکل فیلدها) |
-| 🟢 انجام شده | **v1.0.0:** کل اسکلت پروژه + ۸۸ تست سبز |
+| 🟢 انجام شده | **v1.0.0:** کل اسکلت پروژه + ۹۱ تست سبز |
 
 ---
 
@@ -149,12 +149,12 @@
   `RateLimiter`، `Cache-Control: no-store`؛ `build_server`.
 - `bot/api/cli.py` — `token-create`, `token-list`, `token-revoke`, `serve`.
 
-### و) تست‌ها (۸۸ تست، همه سبز)
+### و) تست‌ها (۹۱ تست، همه سبز)
 `tests/fakes.py` (فِیک‌های تلگرام: FakeUser/FakeChat/FakeMessage/FakeBot/FakeQuery/
 FakeContext/make_update) +
 `test_fields` (۱۴) · `test_parse` (۹) · `test_buttons` (۱۰) · `test_db` (۱۴) ·
-`test_views` (۹) · `test_slots` (۶) · `test_flow` (۱۲) · `test_scheduler` (۴) ·
-`test_api` (۱۰). اجرا: `python3 tests/run_all.py`.
+`test_views` (۹) · `test_slots` (۶) · `test_flow` (۱۵) · `test_scheduler` (۴) ·
+`test_api` (۱۰) → مجموع ۹۱. اجرا: `python3 tests/run_all.py`.
 
 ---
 

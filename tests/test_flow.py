@@ -18,7 +18,7 @@ from bot.constants import (  # noqa: E402
 from bot.database import db  # noqa: E402
 from bot.handlers.inputs import handle_text_input  # noqa: E402
 from bot.handlers.posts import dispatch_callback  # noqa: E402
-from bot.services.post_flow import handle_channel_post  # noqa: E402
+from bot.services.post_flow import handle_channel_edit, handle_channel_post  # noqa: E402
 from fakes import (  # noqa: E402
     FakeBot,
     FakeChat,
@@ -297,6 +297,67 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(meta)
         self.assertEqual(meta["score"], "8.6")
         self.assertEqual(meta["studio"], "Production I.G")
+
+    async def test_editing_text_after_confirm_revokes_approval(self):
+        post_id = db.create_post(
+            test_chat_id=-100123,
+            test_msg_id=101,
+            text=POST_TEXT,
+            anime_name="Psycho-Pass",
+            created_by=5240053330,
+        )
+        db.set_tentative(post_id, "2027-01-05 11:00:00", "2027-01-05", "11:00", "#P20270105_11")
+        db.confirm_post(post_id, "2027-01-01 10:00:00")
+        self.assertEqual(db.get_post(post_id)["status"], STATUS_CONFIRMED)
+
+        edited = FakeMessage(101, TEST_CHAT, text=POST_TEXT + "\nمتن اضافه")
+        update = make_update(message=edited, chat=TEST_CHAT, user=None)
+        update.edited_channel_post = edited
+        await handle_channel_edit(update, self.context)
+
+        post = db.get_post(post_id)
+        self.assertEqual(post["status"], STATUS_TENTATIVE)
+        self.assertEqual(post["code"], "#P20270105_11")
+        pv_messages = [
+            call for call in self.bot.calls_of("send_message")
+            if call.get("chat_id") == 5240053330
+        ]
+        self.assertTrue(any("ویرایش شد" in m["text"] for m in pv_messages))
+
+    async def test_bot_format_edit_does_not_revoke_approval(self):
+        post_id = db.create_post(
+            test_chat_id=-100123,
+            test_msg_id=101,
+            text=POST_TEXT,
+            anime_name="Psycho-Pass",
+            created_by=5240053330,
+        )
+        db.set_tentative(post_id, "2027-01-05 11:00:00", "2027-01-05", "11:00", "#P20270105_11")
+        db.confirm_post(post_id, "2027-01-01 10:00:00")
+
+        # ویرایش ربات فقط entity اضافه می‌کند و متن را عوض نمی‌کند
+        edited = FakeMessage(101, TEST_CHAT, text=POST_TEXT, entities=[("bold", 0, 4)])
+        update = make_update(message=edited, chat=TEST_CHAT, user=None)
+        update.edited_channel_post = edited
+        await handle_channel_edit(update, self.context)
+        self.assertEqual(db.get_post(post_id)["status"], STATUS_CONFIRMED)
+
+    async def test_metadata_edit_is_not_overwritten_by_channel_edit(self):
+        post_id = db.create_post(
+            test_chat_id=-100123,
+            test_msg_id=101,
+            text=POST_TEXT,
+            anime_name="Psycho-Pass",
+            score="8.6",
+            created_by=5240053330,
+        )
+        db.update_post(post_id, score="9.9", meta_status="approved")
+
+        edited = FakeMessage(101, TEST_CHAT, text=POST_TEXT + "\nمتن اضافه")
+        update = make_update(message=edited, chat=TEST_CHAT, user=None)
+        update.edited_channel_post = edited
+        await handle_channel_edit(update, self.context)
+        self.assertEqual(db.get_post(post_id)["score"], "9.9")
 
     async def test_manual_post_flow(self):
         query = FakeQuery("padd", FakeMessage(900, PV_CHAT))
