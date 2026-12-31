@@ -38,7 +38,7 @@ class ApiDataTests(unittest.TestCase):
             test_chat_id=-100123, test_msg_id=1, text="متن",
             anime_name="Psycho-Pass", created_by=5240053330,
         )
-        self.db.set_tentative(post_id, "2026-12-28 08:00:00", "2026-12-28", "11:00", "#P20261228_11")
+        self.db.set_tentative(post_id, "2026-12-28 08:00:00", "2026-12-28", "11:00", "#P20261228_1100")
         self.db.confirm_post(post_id, "2026-12-27 10:00:00")
         self.token, _ = api_tokens.create_token(self.db, label="test")
 
@@ -61,7 +61,7 @@ class ApiDataTests(unittest.TestCase):
         self.assertEqual(self.storage.meta_count(), 1)
 
     def test_post_by_code(self):
-        post = self.storage.post_by_code("#P20261228_11")
+        post = self.storage.post_by_code("#P20261228_1100")
         self.assertIsNotNone(post)
         self.assertEqual(post["status"], "confirmed")
         self.assertNotIn("text", post)  # متن پست در API نیست

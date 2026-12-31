@@ -168,15 +168,15 @@ def parse_time_input(raw_text: Optional[str]) -> Optional[Tuple[int, int]]:
 
 
 def build_post_code(local_dt: datetime) -> str:
-    """شناسهٔ یکتای پست: «#P20261228_11» (تاریخ میلادی + ساعت تهران).
+    """شناسهٔ یکتای پست: «#P20261228_1100» (تاریخ میلادی + ساعت:دقیقه به وقت تهران).
 
-    اگر دقیقه صفر نباشد به شکل «#P20261228_1130» ساخته می‌شود تا دو پست
-    در یک ساعت با هم اشتباه نشوند.
+    دقیقه همیشه میآید (حتی اگر صفر باشد) تا شناسه دقیقاً همان لحظهٔ انتشار را
+    نشان دهد و دو پست در یک ساعت هم با هم اشتباه نشوند؛ مثلاً ۲:۱۵ ⇒ «#P…_0215».
     """
-    base = local_dt.strftime("%Y%m%d")
-    if local_dt.minute == 0:
-        return f"#P{base}_{local_dt.hour:02d}"
-    return f"#P{base}_{local_dt.hour:02d}{local_dt.minute:02d}"
+    return (
+        f"#P{local_dt.strftime('%Y%m%d')}"
+        f"_{local_dt.hour:02d}{local_dt.minute:02d}"
+    )
 
 
 def code_from_utc(utc_iso: Optional[str]) -> str:

@@ -450,6 +450,31 @@ class PostsMixin:
             ).fetchall()
         return [row["slot_time"] for row in rows]
 
+    def post_at_slot(
+        self,
+        slot_date: str,
+        slot_time: str,
+        exclude_post_id: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """پست فعالی که دقیقاً همین تاریخ/ساعت را گرفته است (اگر باشد).
+
+        فقط پستهای فعال (tentative/confirmed/publishing) حساب میشوند؛
+        لغوشده/ناموفق جای ساعت را اشغال نمیکنند.
+        """
+        sql = """
+            SELECT * FROM posts
+            WHERE slot_date = ? AND slot_time = ?
+              AND status IN ('tentative', 'confirmed', 'publishing')
+        """
+        params: List[Any] = [slot_date, slot_time]
+        if exclude_post_id is not None:
+            sql += " AND id != ?"
+            params.append(int(exclude_post_id))
+        sql += " ORDER BY id LIMIT 1"
+        with self.connect() as connection:
+            row = connection.execute(sql, params).fetchone()
+        return dict(row) if row else None
+
     def count_unscheduled(self) -> int:
         with self.connect() as connection:
             row = connection.execute(

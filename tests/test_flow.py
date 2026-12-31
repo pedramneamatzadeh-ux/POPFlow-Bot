@@ -196,7 +196,7 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(post["status"], STATUS_TENTATIVE)
         self.assertEqual(post["slot_date"], "2027-01-05")
         self.assertEqual(post["slot_time"], "11:00")
-        self.assertEqual(post["code"], "#P20270105_11")
+        self.assertEqual(post["code"], "#P20270105_1100")
 
         # تأیید نهایی
         query = FakeQuery(f"pcf:{post_id}", FakeMessage(900, PV_CHAT))
@@ -306,7 +306,7 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
             anime_name="Psycho-Pass",
             created_by=5240053330,
         )
-        db.set_tentative(post_id, "2027-01-05 11:00:00", "2027-01-05", "11:00", "#P20270105_11")
+        db.set_tentative(post_id, "2027-01-05 11:00:00", "2027-01-05", "11:00", "#P20270105_1100")
         db.confirm_post(post_id, "2027-01-01 10:00:00")
         self.assertEqual(db.get_post(post_id)["status"], STATUS_CONFIRMED)
 
@@ -317,7 +317,7 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
 
         post = db.get_post(post_id)
         self.assertEqual(post["status"], STATUS_TENTATIVE)
-        self.assertEqual(post["code"], "#P20270105_11")
+        self.assertEqual(post["code"], "#P20270105_1100")
         pv_messages = [
             call for call in self.bot.calls_of("send_message")
             if call.get("chat_id") == 5240053330
@@ -332,7 +332,7 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
             anime_name="Psycho-Pass",
             created_by=5240053330,
         )
-        db.set_tentative(post_id, "2027-01-05 11:00:00", "2027-01-05", "11:00", "#P20270105_11")
+        db.set_tentative(post_id, "2027-01-05 11:00:00", "2027-01-05", "11:00", "#P20270105_1100")
         db.confirm_post(post_id, "2027-01-01 10:00:00")
 
         # ویرایش ربات فقط entity اضافه می‌کند و متن را عوض نمی‌کند
@@ -358,6 +358,60 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         update.edited_channel_post = edited
         await handle_channel_edit(update, self.context)
         self.assertEqual(db.get_post(post_id)["score"], "9.9")
+
+    async def test_same_exact_minute_is_blocked(self):
+        first = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            anime_name="A", created_by=5240053330,
+        )
+        second = db.create_post(
+            test_chat_id=-100123, test_msg_id=102, text=POST_TEXT,
+            anime_name="B", created_by=5240053330,
+        )
+
+        q1 = FakeQuery(f"pmn:{first}:2027:1:5:11:0", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=q1), self.context)
+        self.assertEqual(db.get_post(first)["code"], "#P20270105_1100")
+
+        # همان دقیقه برای پست دوم: باید رد شود و شناسه تکراری ساخته نشود
+        q2 = FakeQuery(f"pmn:{second}:2027:1:5:11:0", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=q2), self.context)
+        self.assertEqual(db.get_post(second)["status"], "new")
+        self.assertEqual(db.get_post(second)["code"], "")
+        self.assertTrue(q2.answers and q2.answers[-1][1])
+        self.assertIn("#P20270105_1100", q2.answers[-1][0])
+
+        # ولی همان ساعت با دقیقهٔ دیگر آزاد است
+        q3 = FakeQuery(f"pmn:{second}:2027:1:5:11:30", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=q3), self.context)
+        self.assertEqual(db.get_post(second)["code"], "#P20270105_1130")
+
+    async def test_custom_minute_flow_respects_taken_slot(self):
+        first = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            anime_name="A", created_by=5240053330,
+        )
+        second = db.create_post(
+            test_chat_id=-100123, test_msg_id=102, text=POST_TEXT,
+            anime_name="B", created_by=5240053330,
+        )
+        q1 = FakeQuery(f"pmn:{first}:2027:1:5:11:30", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=q1), self.context)
+
+        query = FakeQuery(f"pcu:{second}:2027:1:5:11", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+
+        message = FakeMessage(901, PV_CHAT, text="30")
+        await handle_text_input(make_update(message=message, chat=PV_CHAT, user=OWNER), self.context)
+
+        self.assertEqual(db.get_post(second)["status"], "new")
+        self.assertEqual(self.context.user_data["flow"]["kind"], "minute")  # flow حفظ شده
+
+        # دقیقهٔ آزاد را بپذیر
+        message = FakeMessage(902, PV_CHAT, text="45")
+        await handle_text_input(make_update(message=message, chat=PV_CHAT, user=OWNER), self.context)
+        self.assertEqual(db.get_post(second)["code"], "#P20270105_1145")
+        self.assertNotIn("flow", self.context.user_data)
 
     async def test_manual_post_flow(self):
         query = FakeQuery("padd", FakeMessage(900, PV_CHAT))

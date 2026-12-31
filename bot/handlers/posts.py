@@ -445,6 +445,19 @@ async def _dispatch(
         local_dt = datetime(
             year, month, day, hour, minute, tzinfo=TEHRAN_TZ
         )
+        clash = db.post_at_slot(
+            local_dt.strftime("%Y-%m-%d"),
+            local_dt.strftime("%H:%M"),
+            exclude_post_id=post_id,
+        )
+        if clash:
+            await _answer(
+                query,
+                Msg.SCHED_SLOT_TAKEN.format(code=clash.get("code") or "—"),
+                alert=True,
+            )
+            return
+
         await set_tentative_time(context, post_id, local_dt)
         post = db.get_post(post_id)
         if post:

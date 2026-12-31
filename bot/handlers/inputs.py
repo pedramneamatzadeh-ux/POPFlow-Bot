@@ -108,6 +108,19 @@ async def _handle_minute(
         return
 
     local_dt = datetime(year, month, day, hour, minute, tzinfo=TEHRAN_TZ)
+    clash = db.post_at_slot(
+        local_dt.strftime("%Y-%m-%d"),
+        local_dt.strftime("%H:%M"),
+        exclude_post_id=int(flow["post_id"]),
+    )
+    if clash:
+        await _send(
+            context,
+            update.effective_chat.id,
+            Msg.SCHED_SLOT_TAKEN.format(code=clash.get("code") or "—"),
+        )
+        return
+
     await set_tentative_time(context, int(flow["post_id"]), local_dt)
     clear_flow(context)
 

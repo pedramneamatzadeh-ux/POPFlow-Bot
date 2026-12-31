@@ -86,11 +86,11 @@ class DatabaseTestCase(unittest.TestCase):
             "2026-12-28 08:00:00",
             "2026-12-28",
             "11:00",
-            "#P20261228_11",
+            "#P20261228_1100",
         )
         post = db.get_post(post_id)
         self.assertEqual(post["status"], STATUS_TENTATIVE)
-        self.assertEqual(post["code"], "#P20261228_11")
+        self.assertEqual(post["code"], "#P20261228_1100")
 
         self.assertTrue(db.confirm_post(post_id, "2026-12-27 10:00:00"))
         self.assertEqual(db.get_post(post_id)["status"], STATUS_CONFIRMED)
@@ -126,10 +126,28 @@ class DatabaseTestCase(unittest.TestCase):
 
     def test_code_uniqueness(self):
         first = self._make_post()
-        db.set_tentative(first, "2026-12-28 08:00:00", "2026-12-28", "11:00", "#P20261228_11")
+        db.set_tentative(first, "2026-12-28 08:00:00", "2026-12-28", "11:00", "#P20261228_1100")
         # «کد روی پست دیگری ثبت شده؟» — خود پست مستثنا می‌شود
-        self.assertFalse(db.post_code_exists("#P20261228_11", exclude_post_id=first))
-        self.assertTrue(db.post_code_exists("#P20261228_11", exclude_post_id=999))
+        self.assertFalse(db.post_code_exists("#P20261228_1100", exclude_post_id=first))
+        self.assertTrue(db.post_code_exists("#P20261228_1100", exclude_post_id=999))
+
+    def test_post_at_slot(self):
+        first = self._make_post()
+        second = self._make_post(test_msg_id=2)
+        db.set_tentative(first, "2026-12-28 08:00:00", "2026-12-28", "11:00", "#P20261228_1100")
+
+        hit = db.post_at_slot("2026-12-28", "11:00")
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["id"], first)
+        # خودِ پست در جست‌وجوی خودش مانع نیست
+        self.assertIsNone(db.post_at_slot("2026-12-28", "11:00", exclude_post_id=first))
+        self.assertIsNone(db.post_at_slot("2026-12-28", "11:30"))
+
+        # پست لغوشده جای ساعت را اشغال نمی‌کند
+        db.cancel_post(first)
+        self.assertIsNone(db.post_at_slot("2026-12-28", "11:00"))
+        db.set_tentative(second, "2026-12-28 08:00:00", "2026-12-28", "11:00", "#P20261228_1100")
+        self.assertIsNotNone(db.post_at_slot("2026-12-28", "11:00"))
 
     def test_occupied_slots(self):
         first = self._make_post()

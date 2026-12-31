@@ -1,7 +1,7 @@
 # 📋 لیست تغییرات و تصمیمات پروژه POPFlow-Bot
 
 > مرجع زندهٔ پروژه؛ پس از هر تغییر به‌روزرسانی می‌شود.
-> آخرین به‌روزرسانی: ۲۰۲۶-۱۲-۳۱ (**v1.0.0** — پیاده‌سازی اولیهٔ کامل)
+> آخرین به‌روزرسانی: ۲۰۲۶-۱۲-۳۱ (**v1.0.1** — شناسهٔ پست با دقیقه + قفل یک پست در هر دقیقه)
 
 ---
 
@@ -12,7 +12,7 @@
 | 🔴 در حال بررسی | — |
 | 🟡 در انتظار تصمیم / جزئیات | ۱) ساختار پست چنل تست (فایل `.MD` مدل ۲) هنوز دریافت نشده — برچسب‌های `bot/services/fields.py` و `post_parse.py` بر اساس الگوی توصیف‌شده حدس زده شده‌اند؛ ۲) آیدی عددی چنل تست/اصلی/عکس در `.env` خالی است و باید پر شود |
 | ⚪ در صف اجرا | ۱) تست دستی روی تلگرام واقعی (چنل تست + چنل اصلی + ربات آپلودر)؛ ۲) هماهنگ‌سازی endpointهای API با Uploader-Bot-V2 (نام/شکل فیلدها) |
-| 🟢 انجام شده | **v1.0.0:** کل اسکلت پروژه + ۹۱ تست سبز |
+| 🟢 انجام شده | **v1.0.0:** کل اسکلت پروژه؛ **v1.0.1:** شناسه با دقیقه + قفل هر دقیقه (۱۰۱ تست سبز) |
 
 ---
 
@@ -33,7 +33,7 @@
 
 ---
 
-## 🟢 انجام شده (v1.0.0)
+## 🟢 انجام شده (v1.0.0 → v1.0.1)
 
 ### الف) هسته و معماری
 - `main.py` — preflight (`config.validate()` + `db.init()` + چک چنل‌ها) و
@@ -50,7 +50,7 @@
   ساعت تهران)، `tehran_from_utc/tehran_to_utc_iso`، `build_message_link`
   (`t.me/c/…` برای سوپرگروه/چنل)، `safe_edit_or_send` (خطای "not modified" = موفق)،
   `entities_json/json_to_entities/merge_entities/dicts_to_entities`، `parse_time_input`،
-  `build_post_code` (`#P<YYYYMMDD>_<HH>` و `_HHMM` وقتی دقیقه ≠ ۰)، `now_tehran`،
+  `build_post_code` (`#P<YYYYMMDD>_<HHMM>` — دقیقه همیشه میآید، مثلاً ۲:۱۵ ⇒ `#P20261228_0215`)، `now_tehran`،
   `normalize_photo_url`، `extract_forward_post_link`، `resolve_chat_target`،
   `extract_forwarded_message_target`، `parse_telegram_message_link`، مدیریت پیام‌های پنل.
 - `bot/decorators.py` — `owner_only` و `admin_only` (فقط مالک/ادمین؛ به بقیه
@@ -70,7 +70,7 @@
   `tentative` برمی‌گرداند)، `clear_tentative`، `confirm_post`، `cancel_post`،
   `claim_post_for_publish`، `mark_published`، `mark_failed`، `retry_post`،
   `list_due_posts`، `occupied_slot_times`، `list_by_date/list_date_range`،
-  `post_code_exists` (غیر از خود پست)، فیلترهای `all|unscheduled|tentative|confirmed|published|failed|cancelled|active`.
+  `post_code_exists` (غیر از خود پست)، `post_at_slot` (پست فعال در یک دقیقهٔ مشخص)، فیلترهای `all|unscheduled|tentative|confirmed|published|failed|cancelled|active`.
 - `meta.py` — `upsert_meta` فقط کلیدهای داده‌شده را به‌روز می‌کند (تغییر جزئی،
   `genres` و بقیه حفظ می‌شوند)؛ `bot_messages` برای نادیده‌گرفتن پیام‌های خود ربات.
 - `messages.py` — `inbox` برای پیام‌های غیرانیمهٔ چنل تست + `handled`.
@@ -149,14 +149,34 @@
   `RateLimiter`، `Cache-Control: no-store`؛ `build_server`.
 - `bot/api/cli.py` — `token-create`, `token-list`, `token-revoke`, `serve`.
 
-### و) تست‌ها (۹۱ تست، همه سبز)
+### و) تست‌ها (۱۰۱ تست، همه سبز)
 `tests/fakes.py` (فِیک‌های تلگرام: FakeUser/FakeChat/FakeMessage/FakeBot/FakeQuery/
 FakeContext/make_update) +
 `test_fields` (۱۴) · `test_parse` (۹) · `test_buttons` (۱۰) · `test_db` (۱۴) ·
 `test_views` (۹) · `test_slots` (۶) · `test_flow` (۱۵) · `test_scheduler` (۴) ·
-`test_api` (۱۰) → مجموع ۹۱. اجرا: `python3 tests/run_all.py`.
+`test_api` (۱۰) · `test_utils` (۷) → مجموع ۱۰۱. اجرا: `python3 tests/run_all.py`.
 
 ---
+
+### ز) تغییرات v1.0.1 — شناسه با دقیقه و قفل هر دقیقه
+
+- `build_post_code` حالا **همیشه** `#P<YYYYMMDD>_<HHMM>` می‌سازد (دقیقه حتی اگر صفر
+  باشد می‌آید): `#P20261228_1100`، و ۲:۱۵ ⇒ `#P20261228_0215`. دیگر شناسه‌ای با
+  فقط ساعت تولید نمی‌شود.
+- `db.post_at_slot(slot_date, slot_time, exclude_post_id=None)` — پست فعال
+  (`tentative/confirmed/publishing`) در همان دقیقه را برمی‌گرداند؛ لغوشده/ناموفق
+  حساب نمی‌شوند.
+- در دو مسیر زمان‌بندی دستی (`pmn` از پنل ساعت/دقیقه و جریان «زمان دلخواه» در
+  `inputs._handle_minute`) اگر همان دقیقه قبلاً گرفته شده باشد، ثبت انجام نمی‌شود
+  و پیام هشدار `Msg.SCHED_SLOT_TAKEN` با شناسهٔ پستِ رقیب نشان داده می‌شود (در جریان
+  «زمان دلخواه» فلو حفظ می‌شود تا ادمین دقیقهٔ دیگری بفرستد).
+- انتساب خودکار (`find_auto_slot`) از قبل اسلات‌های اشغال‌شده را رد می‌کرد؛ با این
+  تغییر دیگر هیچ مسیری دو پست در یک دقیقه نمی‌سازد، پس شناسه همیشه یکتاست و پسوند
+  `-2` (که فقط یک تور ایمنی در `_unique_code` است) عملاً هرگز trigger نمی‌شود.
+- تست‌های تازه: `test_utils.py` (۷ تست شکل شناسه/نرمال‌سازی)،
+  `test_flow.test_same_exact_minute_is_blocked`,
+  `test_flow.test_custom_minute_flow_respects_taken_slot`,
+  `test_db.test_post_at_slot`.
 
 ## 🔵 محدودیت‌ها / نکات فنی
 
@@ -166,7 +186,9 @@ FakeContext/make_update) +
 2. **پست باید در چنل تست باقی بماند** — چون انتشار از خودِ پیام چنل تست کپی می‌شود؛
    اگر پست چنل تست حذف شود، انتشار با متن/عکسِ ذخیره‌شده (snapshot) fallback می‌کند.
 3. **شناسهٔ `#P…` فقط بعد از زمان‌بندی ساخته می‌شود** (ساعت از اسلات می‌آید)؛ تا آن
-   لحظه «•» ساده می‌ماند.
+   لحظه • ساده می‌ماند. شناسه همیشه شکل `#P<YYYYMMDD>_<HHMM>` دارد و یکتاست؛
+   پسوند `-2` فقط یک تور ایمنی در `_unique_code` است و با قفل هر دقیقه هرگز
+   trigger نمی‌شود.
 4. **اگر ادمین زمان پست تأییدشده را عوض کند، تأیید نهایی باطل می‌شود** و باید دوباره
    تأیید کند — عمدی، برای جلوگیری از انتشار تصادفی.
 5. API فقط خواندنی است؛ هیچ endpoint نوشتنی وجود ندارد و دیتابیس آپلودر دست‌نخورده

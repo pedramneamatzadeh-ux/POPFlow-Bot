@@ -15,7 +15,7 @@ from bot import views  # noqa: E402
 
 SAMPLE_POST = {
     "id": 1,
-    "code": "#P20261228_11",
+    "code": "#P20261228_1100",
     "anime_name": "Psycho-Pass",
     "season": "2",
     "part": "1",
@@ -89,7 +89,7 @@ class ViewTests(unittest.TestCase):
         text, markup = views.build_new_post_view(SAMPLE_POST)
         self.assertIn("پست جدید", text)
         self.assertIn("Psycho-Pass", text)
-        self.assertIn("#P20261228_11", text)
+        self.assertIn("#P20261228_1100", text)
         self._check_buttons(markup)
 
     def test_posts_list_view(self):
