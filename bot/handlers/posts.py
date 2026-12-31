@@ -32,7 +32,7 @@ from ..services.post_flow import (
     notify_new_post,
     set_tentative_time,
 )
-from ..services.pv import PV_PANEL_KEY, clear_flow, close_panel
+from ..services.pv import PV_PANEL_KEY, clear_flow, close_panel, render_panel
 from ..services.slots import validate_future_schedule
 from ..utils import TEHRAN_TZ, json_to_entities
 from ..views import (
@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 
 META_EDITABLE_FIELDS = (
     "anime_name", "season", "part", "episodes", "score", "genres",
-    "age_rating", "release_year", "release_season", "studio", "summary",
+    "age_rating", "release_year", "release_season", "studio",
 )
 
 META_DB_FIELDS = (
@@ -324,8 +324,31 @@ async def _dispatch(
     #  انصراف از ورودی جاری
     # ----------------------------------------------------------------
     if data == "flow:cancel":
+        flow = context.user_data.pop("flow", None) or {}
         clear_flow(context)
         await _answer(query, "❌ لغو شد")
+
+        # برگرداندن پنل به صفحهٔ درست: کارت متادیتا یا جزئیات پست
+        post = None
+        if flow.get("post_id"):
+            post = db.get_post(int(flow["post_id"]))
+        if post:
+            if flow.get("kind") == "meta_edit":
+                text, markup = build_meta_view(post, edit_mode=True)
+            else:
+                text, markup = build_post_detail_view(post)
+            await render_panel(
+                context, update.effective_chat.id, text, markup
+            )
+
+        # پیام راهنما (که دکمهٔ انصراف دارد) دیگر لازم نیست
+        message = query.message
+        panel_id = context.user_data.get(PV_PANEL_KEY)
+        if message is not None and message.message_id != panel_id:
+            try:
+                await message.delete()
+            except Exception:  # noqa: BLE001
+                logger.debug("حذف پیام انصراف ناموفق بود", exc_info=True)
         return
 
     # ----------------------------------------------------------------

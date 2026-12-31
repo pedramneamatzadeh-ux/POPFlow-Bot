@@ -72,6 +72,35 @@ class FieldParsingTests(unittest.TestCase):
         self.assertIsNone(match_rule("یک برچسب ناشناس"))
 
 
+REAL_POST = """⛩ Anime: Nippon Sangoku
+
+📌 نام انگلیسی: Nippon Sangoku: The Three Nations of the Crimson Sun
+📌 نام فارسی: نیپون سانگوکو: سه سرزمین خورشید سرخ
+――――――――――――
+🏵 فصل: 1
+✨ تعداد قسمت: 12
+🕯 وضعیت: پایان یافته
+🎭 ژانر: #درام #نظامی
+
+🟩 اطلاعات تکمیلی 🟩
+――――――――――――
+⏱️ زمان: هر قسمت 24 دقیقه
+👥 رده سنی: +17
+📍 ساخت: ژاپن
+💬 زبان: ژاپنی
+⭐️ امتیاز: 8.51
+🍀 سال انتشار: 2026 Spring
+🤝 استودیو سازنده: Studio Kafka
+
+🧧 خلاصه داستان ( کلیک کنید )
+
+❗| این انیمه حاوی صحنههای خشونتآمیز و آزاردهنده است.
+
+🌸 @POPAnimes
+🏷 #Nippon_Sangoku #نیپون_سانگوکو
+"""
+
+
 class FormattingTests(unittest.TestCase):
     def test_numbers_are_bolded(self):
         entities = format_post_entities("📺 فصل: 2\n🔢 تعداد قسمت: 22")
@@ -153,6 +182,43 @@ class FormattingTests(unittest.TestCase):
         self.assertTrue(is_plain_label("نام انیمه"))
         self.assertTrue(is_plain_label("استودیو"))
         self.assertFalse(is_plain_label("سال انتشار"))
+
+    def test_real_post_bold_values(self):
+        text = REAL_POST
+        entities = format_post_entities(text)
+        values = {
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(entities, "bold")
+        }
+        self.assertEqual(values, {"1", "12", "24", "+17", "8.51", "2026 Spring"})
+
+    def test_real_post_name_and_studio_not_bold(self):
+        text = REAL_POST
+        entities = format_post_entities(text)
+        values = {
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(entities, "bold")
+        }
+        self.assertNotIn("Nippon Sangoku", values)
+        self.assertNotIn("Studio Kafka", values)
+
+    def test_real_post_quotes_summary_and_warning(self):
+        text = REAL_POST
+        entities = format_post_entities(text)
+        quotes = [
+            text[e["offset"]:e["offset"] + e["length"]]
+            for e in _by_type(entities, "blockquote")
+        ]
+        self.assertEqual(len(quotes), 2)
+        self.assertTrue(quotes[0].startswith("🧧 خلاصه داستان"))
+        self.assertTrue(quotes[1].startswith("❗|"))
+        # هشدار تا خط خالی نقلقول میشود، نه تا آخر پیام
+        self.assertNotIn("@POPAnimes", quotes[1])
+        self.assertNotIn("#Nippon_Sangoku", quotes[1])
+
+    def test_bare_summary_label_without_colon(self):
+        self.assertEqual(parse_label_line("🧧 خلاصه داستان ( کلیک کنید )")[0], "خلاصه داستان")
+        self.assertEqual(parse_label_line("❗| این انیمه خشن است")[0], "هشدار")
 
     def test_preview_contains_markdown(self):
         preview = preview_formatted_text("📺 فصل: 2\n⭐ امتیاز: 8.6")

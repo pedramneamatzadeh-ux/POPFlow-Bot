@@ -357,6 +357,43 @@ class FlowTestCase(unittest.IsolatedAsyncioTestCase):
         await handle_channel_edit(update, self.context)
         self.assertEqual(db.get_post(post_id)["score"], "9.9")
 
+    async def test_cancel_flow_returns_to_panel(self):
+        post_id = db.create_post(
+            test_chat_id=-100123, test_msg_id=101, text=POST_TEXT,
+            anime_name="Psycho-Pass", created_by=5240053330,
+        )
+        # پنل متادیتا باز است و ادمین وارد ویرایش یک فیلد شده
+        query = FakeQuery(f"px:{post_id}", FakeMessage(900, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        panel_id = self.context.user_data.get("pv_panel_msg")
+        self.assertTrue(panel_id)
+
+        query = FakeQuery(f"pxe:{post_id}:studio", FakeMessage(901, PV_CHAT))
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=query), self.context)
+        self.assertEqual(self.context.user_data["flow"]["kind"], "meta_edit")
+
+        # انصراف: فلو پاک شود، پیام راهنما حذف شود و پنل به کارت متادیتا برگردد
+        prompt = FakeMessage(901, PV_CHAT)
+        cancel = FakeQuery("flow:cancel", prompt)
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=cancel), self.context)
+
+        self.assertNotIn("flow", self.context.user_data)
+        self.assertTrue(prompt.deleted)
+        edits = [
+            call for call in self.bot.calls_of("edit_message_text")
+            if call.get("message_id") == panel_id
+        ]
+        self.assertTrue(edits)
+        self.assertIn("متادیتا", edits[-1]["text"])
+
+    async def test_cancel_flow_without_post(self):
+        self.context.user_data["flow"] = {"kind": "manual_post"}
+        prompt = FakeMessage(902, PV_CHAT)
+        cancel = FakeQuery("flow:cancel", prompt)
+        await dispatch_callback(make_update(chat=PV_CHAT, user=OWNER, query=cancel), self.context)
+        self.assertNotIn("flow", self.context.user_data)
+        self.assertTrue(prompt.deleted)
+
     async def test_stray_text_shows_main_menu(self):
         message = FakeMessage(901, PV_CHAT, text="سلام، یه متن بی‌ربط")
         await handle_text_input(

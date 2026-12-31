@@ -3,7 +3,7 @@
 import os
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
@@ -13,8 +13,10 @@ from bot.utils import (  # noqa: E402
     TEHRAN_TZ,
     build_message_link,
     build_post_code,
+    fmt_tehran,
     normalize_digits,
     parse_time_input,
+    parse_utc_iso,
 )
 
 
@@ -65,6 +67,26 @@ class MiscTests(unittest.TestCase):
         self.assertEqual(parse_time_input("۲۳"), (23, 0))
         self.assertIsNone(parse_time_input("25:00"))
         self.assertIsNone(parse_time_input("abc"))
+
+    def test_fmt_tehran_has_only_persian_digits(self):
+        text = fmt_tehran("2026-12-31T20:00:00+00:00", with_gregorian=True)
+        # بخش شمسی/ساعت فقط رقم فارسی دارد (بخش میلادی داخل پرانتز عمداً لاتین است)
+        jalali_part = text.split("(")[0]
+        self.assertNotRegex(jalali_part, r"[0-9]")
+        self.assertIn("—", jalali_part)
+
+    def test_fmt_tehran_midnight_minutes(self):
+        text = fmt_tehran(datetime(2026, 12, 31, 0, 5, tzinfo=timezone.utc))
+        self.assertIn("۰۳:۳۵", text)
+
+    def test_parse_utc_iso_variants(self):
+        for raw in (
+            "2026-12-31 20:00:00",
+            "2026-12-31T20:00:00+00:00",
+            "2026-12-31T20:00:00Z",
+        ):
+            self.assertEqual(parse_utc_iso(raw).hour, 20)
+        self.assertIsNone(parse_utc_iso("garbage"))
 
     def test_message_link_private_channel(self):
         self.assertEqual(

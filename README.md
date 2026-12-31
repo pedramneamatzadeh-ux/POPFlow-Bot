@@ -231,7 +231,7 @@ tests/                   unittest — بدون شبکه، با فِیک‌های
 ## تست‌ها
 
 ```bash
-.venv/bin/python tests/run_all.py          # همه (۱۱۸ تست)
+.venv/bin/python tests/run_all.py          # همه (۱۳۲ تست)
 .venv/bin/python tests/test_fields.py      # قالب‌بندی خودکار
 .venv/bin/python tests/test_parse.py       # استخراج متادیتا
 .venv/bin/python tests/test_buttons.py     # دکمه‌ها
