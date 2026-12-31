@@ -152,3 +152,13 @@ def make_update(message=None, chat=None, user=None, query=None, edited_channel_p
         edited_channel_post=edited_channel_post,
         message=message,
     )
+
+
+def py_entities(text, entities):
+    """entityهای ارسال‌شده به تلگرام (آفست UTF-16) را به ایندکس پایتون برمی‌گرداند.
+
+    برای تست‌ها: متن و entityهای ارسال‌شده را بده، لیست dict با آفست پایتون بگیر.
+    """
+    from bot.utils import entities_dicts, entities_from_utf16
+
+    return entities_from_utf16(text, entities_dicts(entities or []))

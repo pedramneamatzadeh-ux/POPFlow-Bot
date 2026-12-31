@@ -42,6 +42,7 @@ from ..services.pv import clear_flow, render_panel
 from ..utils import (
     TEHRAN_TZ,
     entities_dicts,
+    entities_from_utf16,
     extract_forward_post_link,
     extract_forwarded_message_target,
     normalize_digits,
@@ -391,12 +392,16 @@ async def _handle_manual_post(
     if origin_chat and origin_msg and origin_chat == db.channel_chat_id("test"):
         test_chat_id = origin_chat
 
-    text = (message.text or message.caption or "").strip()
-    entities = entities_dicts(
-        message.entities if message.text else message.caption_entities
+    # متن بدون strip نگه داشته می‌شود تا آفست‌های entityها جابه‌جا نشوند
+    text = message.text or message.caption or ""
+    entities = entities_from_utf16(
+        text,
+        entities_dicts(
+            message.entities if message.text else message.caption_entities
+        ),
     )
 
-    if not text and not test_chat_id:
+    if not text.strip() and not test_chat_id:
         await _send(context, chat_id, "❌ متن پیام خالی است.")
         return
 
